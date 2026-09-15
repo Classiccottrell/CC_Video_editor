@@ -7,20 +7,21 @@ import {
   RotateCcw,
   CheckCircle2,
 } from 'lucide-react';
-import { MediaItem, TimelineClip, AudioTrackConfig } from './types';
+import { MediaItem, TimelineClip, AudioTrackConfig, TextOverlay } from './types';
 import { INITIAL_SAMPLE_MEDIA } from './sampleData';
 import { MediaPool } from './components/MediaPool';
 import { Player } from './components/Player';
 import { Timeline } from './components/Timeline';
 import { ExportModal } from './components/ExportModal';
 import { CodeViewerModal } from './components/CodeViewerModal';
+import { TextOverlayModal } from './components/TextOverlayModal';
 
 export default function App() {
   // Media Pool State
   const [mediaList, setMediaList] = useState<MediaItem[]>(() => INITIAL_SAMPLE_MEDIA);
   const [isUploading, setIsUploading] = useState(false);
 
-  // Timeline State (pre-populated with 3 starter clips for immediate preview!)
+  // Timeline State (pre-populated with starter clips including video and image)
   const [timelineClips, setTimelineClips] = useState<TimelineClip[]>([
     {
       timelineId: 'tl_init_1',
@@ -39,6 +40,9 @@ export default function App() {
       originalName: 'Motion Graphic Pattern.mp4',
       type: 'video',
       duration: 5,
+      sourceDuration: 5,
+      trimStart: 0,
+      trimEnd: 5,
       url: '/samples/countdown_test.mp4',
       fit: 'contain',
     },
@@ -53,6 +57,26 @@ export default function App() {
       fit: 'contain',
     },
   ]);
+
+  // Text Overlays State (pre-configured with starter intro title)
+  const [textOverlays, setTextOverlays] = useState<TextOverlay[]>([
+    {
+      id: 'txt_starter_1',
+      text: 'Summer Vibes 2026',
+      fontFamily: 'sans-serif',
+      fontSize: 52,
+      color: '#ffffff',
+      backgroundColor: 'rgba(0,0,0,0.65)',
+      position: 'top',
+      xPercent: 50,
+      yPercent: 12,
+      startTime: 0,
+      duration: 4.5,
+    },
+  ]);
+
+  const [isTextModalOpen, setIsTextModalOpen] = useState(false);
+  const [editingOverlay, setEditingOverlay] = useState<TextOverlay | null>(null);
 
   // Audio Track State
   const [audioConfig, setAudioConfig] = useState<AudioTrackConfig | null>({
@@ -145,13 +169,17 @@ export default function App() {
       return;
     }
 
+    const clipDuration = mediaItem.duration > 0 ? mediaItem.duration : 5;
     const newClip: TimelineClip = {
       timelineId: `clip_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       mediaId: mediaItem.id,
       filename: mediaItem.filename,
       originalName: mediaItem.originalName,
       type: mediaItem.type,
-      duration: mediaItem.duration > 0 ? mediaItem.duration : 5,
+      duration: clipDuration,
+      sourceDuration: mediaItem.type === 'video' ? clipDuration : undefined,
+      trimStart: 0,
+      trimEnd: mediaItem.type === 'video' ? clipDuration : undefined,
       url: mediaItem.url,
       fit: 'contain',
     };
@@ -173,6 +201,24 @@ export default function App() {
   const handleUpdateClipDuration = (timelineId: string, duration: number) => {
     setTimelineClips((prev) =>
       prev.map((c) => (c.timelineId === timelineId ? { ...c, duration: Math.max(0.5, duration) } : c))
+    );
+  };
+
+  // Video trimming handler
+  const handleUpdateClipTrim = (timelineId: string, trimStart: number, trimEnd: number) => {
+    setTimelineClips((prev) =>
+      prev.map((c) => {
+        if (c.timelineId === timelineId) {
+          const newDuration = Math.max(0.2, trimEnd - trimStart);
+          return {
+            ...c,
+            trimStart,
+            trimEnd,
+            duration: parseFloat(newDuration.toFixed(2)),
+          };
+        }
+        return c;
+      })
     );
   };
 
@@ -202,6 +248,33 @@ export default function App() {
       next.splice(idx + 1, 0, clone);
       return next;
     });
+  };
+
+  // Text Overlay Handlers
+  const handleAddTextOverlay = () => {
+    setEditingOverlay(null);
+    setIsTextModalOpen(true);
+  };
+
+  const handleEditTextOverlay = (overlay: TextOverlay) => {
+    setEditingOverlay(overlay);
+    setIsTextModalOpen(true);
+  };
+
+  const handleSaveTextOverlay = (saved: TextOverlay) => {
+    setTextOverlays((prev) => {
+      const idx = prev.findIndex((o) => o.id === saved.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = saved;
+        return next;
+      }
+      return [...prev, saved];
+    });
+  };
+
+  const handleRemoveTextOverlay = (id: string) => {
+    setTextOverlays((prev) => prev.filter((o) => o.id !== id));
   };
 
   // Audio track selector
@@ -305,6 +378,7 @@ export default function App() {
             clips={timelineClips}
             audioConfig={audioConfig}
             audioMediaItem={activeAudioMedia}
+            textOverlays={textOverlays}
             aspectRatio={aspectRatio}
             onAspectRatioChange={setAspectRatio}
             totalDuration={totalDuration}
@@ -317,15 +391,20 @@ export default function App() {
         clips={timelineClips}
         audioConfig={audioConfig}
         mediaPool={mediaList}
+        textOverlays={textOverlays}
         onReorderClips={handleReorderClips}
         onUpdateClipDuration={handleUpdateClipDuration}
         onUpdateClipFit={handleUpdateClipFit}
+        onUpdateClipTrim={handleUpdateClipTrim}
         onRemoveClip={handleRemoveClip}
         onDuplicateClip={handleDuplicateClip}
         onSelectAudio={handleSelectAudio}
         onUpdateAudioConfig={handleUpdateAudioConfig}
         onDropMediaFromPool={handleAddToTimeline}
         onClearTimeline={handleClearTimeline}
+        onAddTextOverlay={handleAddTextOverlay}
+        onEditTextOverlay={handleEditTextOverlay}
+        onRemoveTextOverlay={handleRemoveTextOverlay}
       />
 
       {/* Export Modal */}
@@ -334,7 +413,18 @@ export default function App() {
         onClose={() => setIsExportModalOpen(false)}
         clips={timelineClips}
         audioConfig={audioConfig}
+        textOverlays={textOverlays}
         aspectRatio={aspectRatio}
+      />
+
+      {/* Text Overlay Editor Modal */}
+      <TextOverlayModal
+        isOpen={isTextModalOpen}
+        onClose={() => setIsTextModalOpen(false)}
+        overlay={editingOverlay}
+        totalDuration={totalDuration}
+        onSave={handleSaveTextOverlay}
+        onDelete={handleRemoveTextOverlay}
       />
 
       {/* Code & Local Python Instructions Modal */}

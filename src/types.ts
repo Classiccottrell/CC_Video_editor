@@ -23,6 +23,26 @@ export interface TimelineClip {
   startTime?: number;
   url: string;
   fit?: 'cover' | 'contain';
+  trimStart?: number; // seconds from source start
+  trimEnd?: number; // seconds from source start
+  sourceDuration?: number; // original duration of the video asset
+}
+
+export type TextFontFamily = 'sans-serif' | 'serif' | 'monospace' | 'impact' | 'cursive';
+export type TextPosition = 'top' | 'center' | 'bottom' | 'custom';
+
+export interface TextOverlay {
+  id: string;
+  text: string;
+  startTime: number; // in seconds
+  duration: number; // in seconds
+  fontFamily: TextFontFamily;
+  fontSize: number; // in px
+  color: string; // hex string e.g. #ffffff
+  backgroundColor?: string; // hex or rgba e.g. rgba(0,0,0,0.6)
+  position: TextPosition;
+  xPercent?: number; // 0-100
+  yPercent?: number; // 0-100
 }
 
 export interface AudioTrackConfig {

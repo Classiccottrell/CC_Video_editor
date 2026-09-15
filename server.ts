@@ -117,7 +117,7 @@ app.post("/api/upload", upload.single("file"), async (req, res) => {
 // Timeline Video Render Export
 app.post("/api/export", async (req, res) => {
   try {
-    const { clips, audioTrack, resolution, fps = 30 } = req.body;
+    const { clips, audioTrack, resolution, fps = 30, textOverlays = [] } = req.body;
 
     if (!clips || !Array.isArray(clips) || clips.length === 0) {
       return res.status(400).json({ error: "No clips provided in timeline." });
@@ -131,7 +131,7 @@ app.post("/api/export", async (req, res) => {
     const outputFilename = `${exportId}.mp4`;
     const outputPath = path.join(EXPORT_DIR, outputFilename);
 
-    console.log(`Starting export ${exportId} with ${clips.length} clips...`);
+    console.log(`Starting export ${exportId} with ${clips.length} clips and ${textOverlays?.length || 0} text overlays...`);
 
     // Prepare inputs and filter graph
     const ffmpegArgs: string[] = ["-y"];
@@ -151,13 +151,27 @@ app.post("/api/export", async (req, res) => {
         }
       }
 
-      const dur = Math.max(0.5, parseFloat(clip.duration || 5));
-      totalVisualDuration += dur;
-
       if (clip.type === "image") {
+        const dur = Math.max(0.5, parseFloat(clip.duration || 5));
+        totalVisualDuration += dur;
         ffmpegArgs.push("-loop", "1", "-t", String(dur), "-i", filePath);
       } else {
-        ffmpegArgs.push("-i", filePath);
+        // Video clip trimming support
+        const trimStart = Math.max(0, parseFloat(clip.trimStart ?? 0));
+        let clipDur = parseFloat(clip.duration);
+        if (typeof clip.trimEnd === "number" && clip.trimEnd > trimStart) {
+          clipDur = Math.max(0.2, clip.trimEnd - trimStart);
+        } else if (!clipDur || isNaN(clipDur)) {
+          clipDur = 5.0;
+        }
+        totalVisualDuration += clipDur;
+
+        // Apply trimming at the input level for high performance and accurate seeking
+        if (trimStart > 0) {
+          ffmpegArgs.push("-ss", String(trimStart), "-t", String(clipDur), "-i", filePath);
+        } else {
+          ffmpegArgs.push("-t", String(clipDur), "-i", filePath);
+        }
       }
 
       // Scale, pad (letterbox/pillarbox) to target aspect ratio and uniform fps
@@ -168,7 +182,76 @@ app.post("/api/export", async (req, res) => {
 
     // Concat visual streams
     const vInputs = clips.map((_, i) => `[v${i}]`).join("");
-    filterComplex.push(`${vInputs}concat=n=${clips.length}:v=1:a=0[outv]`);
+    let currentVStream = "[concatv]";
+    filterComplex.push(`${vInputs}concat=n=${clips.length}:v=1:a=0${currentVStream}`);
+
+    // Text Overlays processing
+    if (Array.isArray(textOverlays) && textOverlays.length > 0) {
+      let tCounter = 0;
+      for (const overlay of textOverlays) {
+        if (!overlay || !overlay.text || !overlay.text.trim()) continue;
+
+        const nextVStream = `[txtv${tCounter}]`;
+        tCounter++;
+
+        // Determine font file
+        let fontFile = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf";
+        if (overlay.fontFamily === "serif") {
+          fontFile = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf";
+        } else if (overlay.fontFamily === "monospace") {
+          fontFile = "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf";
+        } else if (overlay.fontFamily === "impact") {
+          fontFile = "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf";
+        }
+
+        // Determine coordinates
+        let xExpr = "(w-text_w)/2";
+        let yExpr = "(h-text_h)/2";
+        if (overlay.position === "top") {
+          yExpr = Math.round(targetHeight * 0.08).toString();
+        } else if (overlay.position === "bottom") {
+          yExpr = `h-text_h-${Math.round(targetHeight * 0.08)}`;
+        } else if (overlay.position === "custom") {
+          const xPct = typeof overlay.xPercent === "number" ? overlay.xPercent : 50;
+          const yPct = typeof overlay.yPercent === "number" ? overlay.yPercent : 50;
+          xExpr = `(w*${(xPct / 100).toFixed(3)})-text_w/2`;
+          yExpr = `(h*${(yPct / 100).toFixed(3)})-text_h/2`;
+        }
+
+        // Timing enablement
+        const startT = Math.max(0, parseFloat(overlay.startTime || 0));
+        const endT = startT + Math.max(0.1, parseFloat(overlay.duration || 3));
+        const enableExpr = `between(t\\,${startT.toFixed(2)}\\,${endT.toFixed(2)})`;
+
+        // Escape text special characters for FFmpeg filtergraph
+        const cleanText = String(overlay.text)
+          .replace(/\\/g, "\\\\")
+          .replace(/'/g, "\\'")
+          .replace(/:/g, "\\:")
+          .replace(/%/g, "\\%");
+
+        // Color handling
+        let fontColor = "white";
+        if (overlay.color) {
+          fontColor = overlay.color.startsWith("#")
+            ? `0x${overlay.color.substring(1)}`
+            : overlay.color;
+        }
+
+        // Scale font size proportionally for output resolution (base 1080p)
+        const baseFontSize = Number(overlay.fontSize) || 48;
+        const scaledFontSize = Math.max(16, Math.round(baseFontSize * (targetHeight / 1080)));
+
+        let drawTextOpts = `fontfile='${fontFile}':text='${cleanText}':fontsize=${scaledFontSize}:fontcolor=${fontColor}:x=${xExpr}:y=${yExpr}:borderw=2:bordercolor=black@0.8:enable='${enableExpr}'`;
+
+        if (overlay.backgroundColor && overlay.backgroundColor !== "transparent") {
+          drawTextOpts += `:box=1:boxcolor=black@0.6:boxborderw=12`;
+        }
+
+        filterComplex.push(`${currentVStream}drawtext=${drawTextOpts}${nextVStream}`);
+        currentVStream = nextVStream;
+      }
+    }
 
     // Audio input handling
     let hasAudio = false;
@@ -195,19 +278,16 @@ app.post("/api/export", async (req, res) => {
       }
     }
 
-    ffmpegArgs.push("-filter_complex", filterComplex.join(";"));
-    ffmpegArgs.push("-map", "[outv]");
-
     if (hasAudio) {
-      ffmpegArgs.push("-map", "[outa]");
+      // Audio stream is mapped via [outa] in filterComplex
     } else {
-      // Add silent audio so exported video has proper stereo track
-      ffmpegArgs.push(
-        "-f", "lavfi",
-        "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-        "-shortest"
-      );
+      // Generate clean silent stereo stream in filterComplex so exported video has proper audio
+      filterComplex.push("anullsrc=channel_layout=stereo:sample_rate=44100[outa]");
     }
+
+    ffmpegArgs.push("-filter_complex", filterComplex.join(";"));
+    ffmpegArgs.push("-map", currentVStream);
+    ffmpegArgs.push("-map", "[outa]");
 
     ffmpegArgs.push(
       "-c:v", "libx264",

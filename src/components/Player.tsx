@@ -11,12 +11,13 @@ import {
   Smartphone,
   Square,
 } from 'lucide-react';
-import { TimelineClip, AudioTrackConfig, MediaItem } from '../types';
+import { TimelineClip, AudioTrackConfig, MediaItem, TextOverlay } from '../types';
 
 interface PlayerProps {
   clips: TimelineClip[];
   audioConfig: AudioTrackConfig | null;
   audioMediaItem: MediaItem | null;
+  textOverlays?: TextOverlay[];
   aspectRatio: '16:9' | '9:16' | '1:1';
   onAspectRatioChange: (ratio: '16:9' | '9:16' | '1:1') => void;
   totalDuration: number;
@@ -26,6 +27,7 @@ export const Player: React.FC<PlayerProps> = ({
   clips,
   audioConfig,
   audioMediaItem,
+  textOverlays = [],
   aspectRatio,
   onAspectRatioChange,
   totalDuration,
@@ -168,9 +170,12 @@ export const Player: React.FC<PlayerProps> = ({
       } else if (activeClip.type === 'video') {
         const vid = videoElementsMap.current.get(activeClip.url);
         if (vid) {
-          // Seek video if needed
-          if (Math.abs(vid.currentTime - clipLocalTime) > 0.3) {
-            vid.currentTime = clipLocalTime;
+          // Respect trimStart when seeking
+          const trimStart = Number(activeClip.trimStart) || 0;
+          const targetVidTime = trimStart + clipLocalTime;
+
+          if (Math.abs(vid.currentTime - targetVidTime) > 0.3) {
+            vid.currentTime = targetVidTime;
           }
           if (isPlaying && vid.paused) {
             vid.play().catch(() => {});
@@ -190,9 +195,96 @@ export const Player: React.FC<PlayerProps> = ({
           }
         }
       }
+
+      // Draw all active Text Overlays at current timestamp
+      if (textOverlays && textOverlays.length > 0) {
+        for (const overlay of textOverlays) {
+          const startT = Math.max(0, overlay.startTime || 0);
+          const endT = startT + Math.max(0.1, overlay.duration || 3);
+          if (time >= startT && time <= endT) {
+            drawTextOverlay(ctx, overlay, width, height);
+          }
+        }
+      }
     },
-    [clips, getCanvasDimensions, isPlaying]
+    [clips, textOverlays, getCanvasDimensions, isPlaying]
   );
+
+  // Helper to draw text overlay with accurate styling
+  const drawTextOverlay = (
+    ctx: CanvasRenderingContext2D,
+    overlay: TextOverlay,
+    canvasW: number,
+    canvasH: number
+  ) => {
+    if (!overlay.text || !overlay.text.trim()) return;
+
+    ctx.save();
+
+    let fontFam = '"Plus Jakarta Sans", sans-serif';
+    if (overlay.fontFamily === 'serif') fontFam = 'Georgia, "Playfair Display", serif';
+    else if (overlay.fontFamily === 'monospace') fontFam = '"JetBrains Mono", Courier, monospace';
+    else if (overlay.fontFamily === 'impact') fontFam = 'Impact, "Arial Black", sans-serif';
+    else if (overlay.fontFamily === 'cursive') fontFam = '"Brush Script MT", cursive, sans-serif';
+
+    const scale = canvasH / 1080;
+    const fontSize = Math.max(16, Math.round((overlay.fontSize || 48) * scale));
+
+    ctx.font = `bold ${fontSize}px ${fontFam}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    let posX = canvasW / 2;
+    let posY = canvasH / 2;
+
+    if (overlay.position === 'top') {
+      posY = canvasH * 0.12;
+    } else if (overlay.position === 'bottom') {
+      posY = canvasH * 0.88;
+    } else if (
+      overlay.position === 'custom' &&
+      typeof overlay.xPercent === 'number' &&
+      typeof overlay.yPercent === 'number'
+    ) {
+      posX = (canvasW * overlay.xPercent) / 100;
+      posY = (canvasH * overlay.yPercent) / 100;
+    }
+
+    const textMetrics = ctx.measureText(overlay.text);
+    const textW = textMetrics.width;
+    const paddingX = 16 * scale;
+    const paddingY = 8 * scale;
+
+    // Background box
+    if (overlay.backgroundColor && overlay.backgroundColor !== 'transparent') {
+      ctx.fillStyle = overlay.backgroundColor.startsWith('#')
+        ? `${overlay.backgroundColor}bb`
+        : overlay.backgroundColor;
+      const boxW = textW + paddingX * 2;
+      const boxH = fontSize * 1.35 + paddingY * 2;
+      const boxX = posX - boxW / 2;
+      const boxY = posY - boxH / 2;
+
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(boxX, boxY, boxW, boxH, 6 * scale);
+      } else {
+        ctx.rect(boxX, boxY, boxW, boxH);
+      }
+      ctx.fill();
+    }
+
+    // Drop shadow / border
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+    ctx.lineWidth = Math.max(2, 4 * scale);
+    ctx.strokeText(overlay.text, posX, posY);
+
+    // Text fill
+    ctx.fillStyle = overlay.color || '#ffffff';
+    ctx.fillText(overlay.text, posX, posY);
+
+    ctx.restore();
+  };
 
   // Helper to draw media with contain / letterbox logic
   const drawScaledMedia = (

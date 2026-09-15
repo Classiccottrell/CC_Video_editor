@@ -52,6 +52,22 @@ class TimelineClipModel(BaseModel):
     type: str  # 'image' or 'video'
     duration: float = 5.0
     fit: Optional[str] = "cover"  # 'cover' or 'contain'
+    trimStart: Optional[float] = 0.0
+    trimEnd: Optional[float] = None
+    sourceDuration: Optional[float] = None
+
+class TextOverlayModel(BaseModel):
+    id: Optional[str] = None
+    text: str
+    startTime: float = 0.0
+    duration: float = 3.0
+    fontFamily: Optional[str] = "sans-serif"
+    fontSize: Optional[int] = 48
+    color: Optional[str] = "#ffffff"
+    backgroundColor: Optional[str] = None
+    position: Optional[str] = "center"  # 'top', 'center', 'bottom', 'custom'
+    xPercent: Optional[float] = 50.0
+    yPercent: Optional[float] = 50.0
 
 class AudioTrackModel(BaseModel):
     filename: str
@@ -63,6 +79,7 @@ class ExportRequestModel(BaseModel):
     audioTrack: Optional[AudioTrackModel] = None
     resolution: Optional[ResolutionModel] = ResolutionModel(width=1920, height=1080)
     fps: Optional[int] = 30
+    textOverlays: Optional[List[TextOverlayModel]] = None
 
 
 @app.get("/api/health")
@@ -168,7 +185,7 @@ def render_with_moviepy(req: ExportRequestModel, output_path: Path):
                 raise FileNotFoundError(f"Media file not found: {item.filename}")
 
         if item.type == "image":
-            duration = max(1.0, float(item.duration))
+            duration = max(0.5, float(item.duration or 5.0))
             clip = ImageClip(str(clip_path)).set_duration(duration)
             clip = clip.resize(height=h) if clip.w / clip.h > w / h else clip.resize(width=w)
             clip = clip.on_color(size=(w, h), color=(0, 0, 0), pos="center")
@@ -177,8 +194,12 @@ def render_with_moviepy(req: ExportRequestModel, output_path: Path):
             total_duration += duration
         else:
             clip = VideoFileClip(str(clip_path))
-            if item.duration and item.duration < clip.duration:
-                clip = clip.subclip(0, item.duration)
+            # Trimming support
+            trim_start = max(0.0, float(item.trimStart or 0.0))
+            trim_end = float(item.trimEnd) if item.trimEnd is not None else clip.duration
+            trim_end = min(clip.duration, max(trim_start + 0.1, trim_end))
+            clip = clip.subclip(trim_start, trim_end)
+
             clip = clip.resize(height=h) if clip.w / clip.h > w / h else clip.resize(width=w)
             clip = clip.on_color(size=(w, h), color=(0, 0, 0), pos="center")
             clip = clip.set_fps(fps)
@@ -251,13 +272,21 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
             else:
                 raise FileNotFoundError(f"Media file not found: {item.filename}")
 
-        dur = max(1.0, float(item.duration or 5.0))
         if item.type == "image":
+            dur = max(0.5, float(item.duration or 5.0))
             input_args.extend(["-loop", "1", "-t", str(dur), "-i", str(clip_path)])
             total_duration += dur
         else:
-            input_args.extend(["-i", str(clip_path)])
-            total_duration += dur
+            # Video trimming support
+            trim_start = max(0.0, float(item.trimStart or 0.0))
+            clip_dur = float(item.duration or 5.0)
+            if item.trimEnd is not None and item.trimEnd > trim_start:
+                clip_dur = max(0.2, item.trimEnd - trim_start)
+            total_duration += clip_dur
+            if trim_start > 0:
+                input_args.extend(["-ss", str(trim_start), "-t", str(clip_dur), "-i", str(clip_path)])
+            else:
+                input_args.extend(["-t", str(clip_dur), "-i", str(clip_path)])
 
         # Scale and pad to uniform resolution & aspect ratio
         filter_parts.append(
@@ -267,8 +296,58 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
 
     # Concat visual streams
     v_inputs = "".join(f"[v{i}]" for i in range(len(req.clips)))
-    concat_filter = f"{v_inputs}concat=n={len(req.clips)}:v=1:a=0[outv]"
-    filter_parts.append(concat_filter)
+    current_v_stream = "[concatv]"
+    filter_parts.append(f"{v_inputs}concat=n={len(req.clips)}:v=1:a=0{current_v_stream}")
+
+    # Process Text Overlays
+    if req.textOverlays:
+        for t_idx, overlay in enumerate(req.textOverlays):
+            if not overlay.text or not overlay.text.strip():
+                continue
+            next_v_stream = f"[txtv{t_idx}]"
+
+            # Font file
+            font_file = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+            if overlay.fontFamily == "serif":
+                font_file = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
+            elif overlay.fontFamily == "monospace":
+                font_file = "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf"
+            elif overlay.fontFamily == "impact":
+                font_file = "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"
+
+            # Position
+            x_expr = "(w-text_w)/2"
+            y_expr = "(h-text_h)/2"
+            if overlay.position == "top":
+                y_expr = str(int(h * 0.08))
+            elif overlay.position == "bottom":
+                y_expr = f"h-text_h-{int(h * 0.08)}"
+            elif overlay.position == "custom":
+                x_pct = overlay.xPercent if overlay.xPercent is not None else 50.0
+                y_pct = overlay.yPercent if overlay.yPercent is not None else 50.0
+                x_expr = f"(w*{x_pct / 100.0:.3f})-text_w/2"
+                y_expr = f"(h*{y_pct / 100.0:.3f})-text_h/2"
+
+            start_t = max(0.0, float(overlay.startTime or 0.0))
+            end_t = start_t + max(0.1, float(overlay.duration or 3.0))
+            enable_expr = f"between(t\\,{start_t:.2f}\\,{end_t:.2f})"
+
+            clean_text = overlay.text.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:").replace("%", "\\%")
+            font_color = "white"
+            if overlay.color:
+                font_color = f"0x{overlay.color[1:]}" if overlay.color.startswith("#") else overlay.color
+            font_size = int((overlay.fontSize or 48) * (h / 1080.0))
+
+            drawtext_str = (
+                f"drawtext=fontfile='{font_file}':text='{clean_text}':"
+                f"fontsize={font_size}:fontcolor={font_color}:"
+                f"x={x_expr}:y={y_expr}:borderw=2:bordercolor=black@0.8:enable='{enable_expr}'"
+            )
+            if overlay.backgroundColor and overlay.backgroundColor != "transparent":
+                drawtext_str += ":box=1:boxcolor=black@0.6:boxborderw=12"
+
+            filter_parts.append(f"{current_v_stream}{drawtext_str}{next_v_stream}")
+            current_v_stream = next_v_stream
 
     cmd = ["ffmpeg", "-y"] + input_args
 
@@ -291,13 +370,14 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
                 filter_parts.append(f"[{audio_idx}:a]volume={vol}[outa]")
             has_audio = True
 
-    cmd.extend(["-filter_complex", ";".join(filter_parts)])
-    cmd.extend(["-map", "[outv]"])
     if has_audio:
-        cmd.extend(["-map", "[outa]"])
+        pass
     else:
-        # Silent audio track for player compatibility
-        cmd.extend(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100", "-shortest"])
+        filter_parts.append("anullsrc=channel_layout=stereo:sample_rate=44100[outa]")
+
+    cmd.extend(["-filter_complex", ";".join(filter_parts)])
+    cmd.extend(["-map", current_v_stream])
+    cmd.extend(["-map", "[outa]"])
 
     cmd.extend([
         "-c:v", "libx264",

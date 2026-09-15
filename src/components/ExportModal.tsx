@@ -9,13 +9,14 @@ import {
   Sparkles,
   Settings2,
 } from 'lucide-react';
-import { TimelineClip, AudioTrackConfig, RenderResult } from '../types';
+import { TimelineClip, AudioTrackConfig, RenderResult, TextOverlay } from '../types';
 
 interface ExportModalProps {
   isOpen: boolean;
   onClose: () => void;
   clips: TimelineClip[];
   audioConfig: AudioTrackConfig | null;
+  textOverlays?: TextOverlay[];
   aspectRatio: '16:9' | '9:16' | '1:1';
 }
 
@@ -24,6 +25,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
   clips,
   audioConfig,
+  textOverlays = [],
   aspectRatio,
 }) => {
   const [resolutionPreset, setResolutionPreset] = useState<'1080p' | '720p' | 'custom'>('1080p');
@@ -68,6 +70,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         type: c.type,
         duration: Number(c.duration) || 5,
         fit: c.fit || 'contain',
+        trimStart: c.trimStart,
+        trimEnd: c.trimEnd,
+        sourceDuration: c.sourceDuration,
       })),
       audioTrack: audioConfig?.filename
         ? {
@@ -76,6 +81,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             loop: audioConfig.loop,
           }
         : null,
+      textOverlays: (textOverlays || []).map((t) => ({
+        id: t.id,
+        text: t.text,
+        fontFamily: t.fontFamily,
+        fontSize: t.fontSize,
+        color: t.color,
+        backgroundColor: t.backgroundColor,
+        position: t.position,
+        xPercent: t.xPercent,
+        yPercent: t.yPercent,
+        startTime: t.startTime,
+        duration: t.duration,
+      })),
       resolution,
       fps,
     };
@@ -242,6 +260,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     <span>Audio Track:</span>
                     <span className="text-emerald-400 font-medium truncate max-w-[200px]">
                       {audioConfig?.filename ? audioConfig.filename : 'None (Silent)'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-neutral-400">
+                    <span>Text Overlays:</span>
+                    <span className="text-indigo-400 font-medium font-mono">
+                      {textOverlays.length} overlay{textOverlays.length === 1 ? '' : 's'}
                     </span>
                   </div>
                 </div>
