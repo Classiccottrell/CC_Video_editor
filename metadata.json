@@ -1,0 +1,6 @@
+{
+  "name": "Video Editor",
+  "description": "A dark-mode video editing web application to combine images, video clips, and audio tracks into rendered MP4 videos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

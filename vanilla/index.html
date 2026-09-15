@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Video Editor</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+</head>
+<body>
+
+  <!-- Top Navigation Header -->
+  <header>
+    <div class="brand">
+      <div class="brand-icon">▶</div>
+      <span>Video Editor</span>
+    </div>
+    <div class="header-actions">
+      <button class="btn btn-primary" id="btn-export">
+        <span>⚡ Export Video</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Layout -->
+  <div class="main-container">
+    
+    <!-- Left: Media Pool -->
+    <section class="media-pool-panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Media Pool</h2>
+        <span style="font-size:0.75rem;color:var(--text-muted);">Drop or browse</span>
+      </div>
+
+      <div class="drop-zone" id="drop-zone">
+        <div class="drop-zone-icon">📁</div>
+        <p><strong>Click or Drag files here</strong></p>
+        <span>Supports .jpg, .png, .mp4, .mp3, .wav</span>
+        <input type="file" id="file-input" multiple accept="image/*,video/mp4,audio/*" style="display:none">
+      </div>
+
+      <div class="media-list" id="media-list">
+        <!-- Uploaded items appear here -->
+      </div>
+    </section>
+
+    <!-- Center/Right: Video Player Preview -->
+    <section class="player-panel">
+      <div class="player-wrapper">
+        <canvas id="preview-canvas"></canvas>
+        <div class="player-overlay">
+          <input type="range" class="player-scrubber" id="scrubber" min="0" max="100" value="0" step="0.1">
+          <div class="player-controls">
+            <div class="control-group">
+              <button class="btn-icon" id="btn-play-pause">▶</button>
+              <div class="time-display" id="time-display">00:00 / 00:00</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom: Timeline -->
+    <section class="timeline-panel">
+      <div class="timeline-header">
+        <span style="font-size:0.9rem;font-weight:600;">Timeline Sequence</span>
+        <span style="font-size:0.75rem;color:var(--text-muted);">Drag to reorder clips</span>
+      </div>
+
+      <div class="timeline-tracks">
+        <!-- Visual Track (Images & Videos) -->
+        <div class="track">
+          <div class="track-label">
+            <span>Visual Track (Images & Videos)</span>
+          </div>
+          <div class="track-lane" id="visual-track">
+            <div class="track-empty">Drag images or videos from the pool here</div>
+          </div>
+        </div>
+
+        <!-- Audio Track -->
+        <div class="track">
+          <div class="track-label">
+            <span>Audio Track</span>
+          </div>
+          <div class="audio-selector-row">
+            <select class="audio-select" id="audio-select">
+              <option value="">(No Background Audio)</option>
+            </select>
+            <div class="audio-controls">
+              <span>Volume:</span>
+              <input type="range" id="audio-volume" min="0" max="1" step="0.05" value="0.8" style="width:100px;">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- Export Dialog Modal -->
+  <div class="modal-backdrop" id="export-modal" style="display:none;">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>Exporting Video</h3>
+        <button class="btn-icon" onclick="document.getElementById('export-modal').style.display='none'">&times;</button>
+      </div>
+      <p id="export-status" style="font-size:0.9rem;color:var(--text-secondary);">Rendering with backend engine...</p>
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="progress-bar-fill"></div>
+      </div>
+      <div id="export-result" style="display:none;margin-top:16px;text-align:center;">
+        <a id="download-link" class="btn btn-primary" href="#" style="display:inline-flex;text-decoration:none;">
+          ⬇ Download Rendered MP4
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>

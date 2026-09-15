@@ -1,0 +1,391 @@
+"""
+Video Editor - Python Backend (FastAPI + MoviePy / FFmpeg)
+Run with: uvicorn app:app --reload --port 8000
+"""
+
+import os
+import sys
+import uuid
+import shutil
+import logging
+import subprocess
+from typing import List, Optional
+from pathlib import Path
+
+from fastapi import FastAPI, File, UploadFile, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger("VideoEditorBackend")
+
+app = FastAPI(title="Video Editor API", version="1.0.0")
+
+# Enable CORS for local dev or different frontend origins
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Directories
+BASE_DIR = Path(__file__).resolve().parent
+UPLOAD_DIR = BASE_DIR / "uploads"
+EXPORT_DIR = BASE_DIR / "exports"
+VANILLA_DIR = BASE_DIR / "vanilla"
+
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+
+# Pydantic models
+class ResolutionModel(BaseModel):
+    width: int = 1920
+    height: int = 1080
+
+class TimelineClipModel(BaseModel):
+    id: str
+    filename: str
+    type: str  # 'image' or 'video'
+    duration: float = 5.0
+    fit: Optional[str] = "cover"  # 'cover' or 'contain'
+
+class AudioTrackModel(BaseModel):
+    filename: str
+    volume: float = 1.0
+    loop: bool = True
+
+class ExportRequestModel(BaseModel):
+    clips: List[TimelineClipModel]
+    audioTrack: Optional[AudioTrackModel] = None
+    resolution: Optional[ResolutionModel] = ResolutionModel(width=1920, height=1080)
+    fps: Optional[int] = 30
+
+
+@app.get("/api/health")
+@app.get("/health")
+def health_check():
+    return {"status": "ok", "engine": "moviepy/ffmpeg", "uploads": str(UPLOAD_DIR)}
+
+
+@app.post("/api/upload")
+@app.post("/upload")
+async def upload_file(file: UploadFile = File(...)):
+    """
+    Upload media files (.jpg, .png, .mp4, .mp3, .wav)
+    """
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Filename missing")
+
+    ext = Path(file.filename).suffix.lower()
+    allowed_exts = {".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mov", ".webm", ".mp3", ".wav", ".m4a", ".ogg"}
+    if ext not in allowed_exts:
+        raise HTTPException(status_code=400, detail=f"Unsupported file extension: {ext}")
+
+    file_id = str(uuid.uuid4())[:8]
+    safe_name = f"{file_id}_{Path(file.filename).name}"
+    save_path = UPLOAD_DIR / safe_name
+
+    with open(save_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+
+    # Determine file type
+    media_type = "video"
+    if ext in {".jpg", ".jpeg", ".png", ".webp"}:
+        media_type = "image"
+    elif ext in {".mp3", ".wav", ".m4a", ".ogg"}:
+        media_type = "audio"
+
+    # Inspect media duration/dimensions if ffprobe available
+    duration = 5.0 if media_type == "image" else 0.0
+    width = 1920 if media_type == "image" else None
+    height = 1080 if media_type == "image" else None
+
+    try:
+        cmd = [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration:stream=width,height",
+            "-of", "default=noprint_wrappers=1",
+            str(save_path)
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        for line in res.stdout.strip().split("\n"):
+            if line.startswith("duration="):
+                dur_str = line.split("=")[1].strip()
+                if dur_str and dur_str != "N/A":
+                    duration = round(float(dur_str), 2)
+            elif line.startswith("width=") and not width:
+                width = int(line.split("=")[1].strip())
+            elif line.startswith("height=") and not height:
+                height = int(line.split("=")[1].strip())
+    except Exception as e:
+        logger.warning(f"ffprobe inspection warning: {e}")
+
+    return {
+        "success": True,
+        "id": file_id,
+        "filename": safe_name,
+        "originalName": file.filename,
+        "type": media_type,
+        "duration": duration,
+        "width": width,
+        "height": height,
+        "url": f"/uploads/{safe_name}"
+    }
+
+
+def render_with_moviepy(req: ExportRequestModel, output_path: Path):
+    """
+    Render timeline using MoviePy library.
+    """
+    from moviepy.editor import (
+        ImageClip,
+        VideoFileClip,
+        AudioFileClip,
+        concatenate_videoclips,
+        afx,
+        vfx,
+    )
+
+    w = req.resolution.width if req.resolution else 1920
+    h = req.resolution.height if req.resolution else 1080
+    fps = req.fps or 30
+
+    processed_clips = []
+    total_duration = 0.0
+
+    for item in req.clips:
+        clip_path = UPLOAD_DIR / item.filename
+        if not clip_path.exists():
+            # Check if it is a sample file in public/samples
+            sample_candidate = BASE_DIR / "public" / "samples" / item.filename
+            if sample_candidate.exists():
+                clip_path = sample_candidate
+            else:
+                raise FileNotFoundError(f"Media file not found: {item.filename}")
+
+        if item.type == "image":
+            duration = max(1.0, float(item.duration))
+            clip = ImageClip(str(clip_path)).set_duration(duration)
+            clip = clip.resize(height=h) if clip.w / clip.h > w / h else clip.resize(width=w)
+            clip = clip.on_color(size=(w, h), color=(0, 0, 0), pos="center")
+            clip = clip.set_fps(fps)
+            processed_clips.append(clip)
+            total_duration += duration
+        else:
+            clip = VideoFileClip(str(clip_path))
+            if item.duration and item.duration < clip.duration:
+                clip = clip.subclip(0, item.duration)
+            clip = clip.resize(height=h) if clip.w / clip.h > w / h else clip.resize(width=w)
+            clip = clip.on_color(size=(w, h), color=(0, 0, 0), pos="center")
+            clip = clip.set_fps(fps)
+            processed_clips.append(clip)
+            total_duration += clip.duration
+
+    if not processed_clips:
+        raise ValueError("No valid visual clips to concatenate.")
+
+    final_video = concatenate_videoclips(processed_clips, method="compose")
+
+    # Handle audio overlay
+    if req.audioTrack and req.audioTrack.filename:
+        audio_path = UPLOAD_DIR / req.audioTrack.filename
+        if not audio_path.exists():
+            sample_cand = BASE_DIR / "public" / "samples" / req.audioTrack.filename
+            if sample_cand.exists():
+                audio_path = sample_cand
+
+        if audio_path.exists():
+            audio_clip = AudioFileClip(str(audio_path))
+            vol = float(req.audioTrack.volume) if req.audioTrack.volume is not None else 1.0
+            if vol != 1.0:
+                audio_clip = audio_clip.volumex(vol)
+
+            if req.audioTrack.loop and audio_clip.duration < final_video.duration:
+                audio_clip = afx.audio_loop(audio_clip, duration=final_video.duration)
+            else:
+                audio_clip = audio_clip.subclip(0, min(audio_clip.duration, final_video.duration))
+
+            final_video = final_video.set_audio(audio_clip)
+
+    final_video.write_videofile(
+        str(output_path),
+        fps=fps,
+        codec="libx264",
+        audio_codec="aac",
+        threads=4,
+        logger=None,
+    )
+
+    # Clean up clips
+    for c in processed_clips:
+        try:
+            c.close()
+        except Exception:
+            pass
+    final_video.close()
+
+
+def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
+    """
+    Direct high-speed FFmpeg engine fallback.
+    """
+    w = req.resolution.width if req.resolution else 1920
+    h = req.resolution.height if req.resolution else 1080
+    fps = req.fps or 30
+
+    input_args = []
+    filter_parts = []
+    total_duration = 0.0
+
+    # Prepare inputs and filter graph
+    for idx, item in enumerate(req.clips):
+        clip_path = UPLOAD_DIR / item.filename
+        if not clip_path.exists():
+            sample_cand = BASE_DIR / "public" / "samples" / item.filename
+            if sample_cand.exists():
+                clip_path = sample_cand
+            else:
+                raise FileNotFoundError(f"Media file not found: {item.filename}")
+
+        dur = max(1.0, float(item.duration or 5.0))
+        if item.type == "image":
+            input_args.extend(["-loop", "1", "-t", str(dur), "-i", str(clip_path)])
+            total_duration += dur
+        else:
+            input_args.extend(["-i", str(clip_path)])
+            total_duration += dur
+
+        # Scale and pad to uniform resolution & aspect ratio
+        filter_parts.append(
+            f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps}[v{idx}]"
+        )
+
+    # Concat visual streams
+    v_inputs = "".join(f"[v{i}]" for i in range(len(req.clips)))
+    concat_filter = f"{v_inputs}concat=n={len(req.clips)}:v=1:a=0[outv]"
+    filter_parts.append(concat_filter)
+
+    cmd = ["ffmpeg", "-y"] + input_args
+
+    # Audio track input
+    has_audio = False
+    audio_idx = len(req.clips)
+    if req.audioTrack and req.audioTrack.filename:
+        audio_path = UPLOAD_DIR / req.audioTrack.filename
+        if not audio_path.exists():
+            sample_cand = BASE_DIR / "public" / "samples" / req.audioTrack.filename
+            if sample_cand.exists():
+                audio_path = sample_cand
+
+        if audio_path.exists():
+            cmd.extend(["-i", str(audio_path)])
+            vol = float(req.audioTrack.volume or 1.0)
+            if req.audioTrack.loop:
+                filter_parts.append(f"[{audio_idx}:a]aloop=loop=-1:size=2e+09,volume={vol}[outa]")
+            else:
+                filter_parts.append(f"[{audio_idx}:a]volume={vol}[outa]")
+            has_audio = True
+
+    cmd.extend(["-filter_complex", ";".join(filter_parts)])
+    cmd.extend(["-map", "[outv]"])
+    if has_audio:
+        cmd.extend(["-map", "[outa]"])
+    else:
+        # Silent audio track for player compatibility
+        cmd.extend(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100", "-shortest"])
+
+    cmd.extend([
+        "-c:v", "libx264",
+        "-preset", "fast",
+        "-crf", "23",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-t", str(total_duration),
+        "-movflags", "+faststart",
+        str(output_path)
+    ])
+
+    logger.info("Executing FFmpeg command: %s", " ".join(cmd))
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        logger.error("FFmpeg error:\n%s", res.stderr)
+        raise RuntimeError(f"FFmpeg render error: {res.stderr[-500:]}")
+
+
+@app.post("/api/export")
+@app.post("/export")
+async def export_video(req: ExportRequestModel):
+    """
+    Concatenate visual clips, overlay audio, and render final .mp4 video.
+    """
+    if not req.clips:
+        raise HTTPException(status_code=400, detail="Timeline is empty. Please add at least one clip.")
+
+    export_id = f"video_{uuid.uuid4().hex[:10]}"
+    output_filename = f"{export_id}.mp4"
+    output_path = EXPORT_DIR / output_filename
+
+    # Try MoviePy first, fallback to direct FFmpeg
+    try:
+        try:
+            import moviepy
+            logger.info("Rendering with MoviePy...")
+            render_with_moviepy(req, output_path)
+        except (ImportError, Exception) as mp_err:
+            logger.warning("MoviePy render failed or not installed (%s). Falling back to FFmpeg...", mp_err)
+            render_with_ffmpeg(req, output_path)
+    except Exception as err:
+        logger.exception("Rendering failed: %s", err)
+        raise HTTPException(status_code=500, detail=f"Rendering failed: {str(err)}")
+
+    if not output_path.exists() or output_path.stat().st_size == 0:
+        raise HTTPException(status_code=500, detail="Failed to generate output video file.")
+
+    file_size_mb = round(output_path.stat().st_size / (1024 * 1024), 2)
+
+    return {
+        "success": True,
+        "filename": output_filename,
+        "downloadUrl": f"/exports/{output_filename}",
+        "fileSizeMb": file_size_mb,
+        "message": "Video successfully rendered!"
+    }
+
+
+@app.get("/exports/{filename}")
+@app.get("/api/exports/{filename}")
+async def get_rendered_video(filename: str):
+    file_path = EXPORT_DIR / filename
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(
+        str(file_path),
+        media_type="video/mp4",
+        filename=filename,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
+
+
+@app.get("/uploads/{filename}")
+@app.get("/api/uploads/{filename}")
+async def get_uploaded_media(filename: str):
+    file_path = UPLOAD_DIR / filename
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Media not found")
+    return FileResponse(str(file_path))
+
+
+# Serve static vanilla frontend if present
+if VANILLA_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(VANILLA_DIR), html=True), name="static")
+
+if __name__ == "__main__":
+    import uvicorn
+    print("🚀 Starting Video Editor Backend on http://localhost:8000")
+    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=True)

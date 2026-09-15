@@ -1,0 +1,347 @@
+import React, { useState, useMemo } from 'react';
+import {
+  Film,
+  Sparkles,
+  Download,
+  Terminal,
+  RotateCcw,
+  CheckCircle2,
+} from 'lucide-react';
+import { MediaItem, TimelineClip, AudioTrackConfig } from './types';
+import { INITIAL_SAMPLE_MEDIA } from './sampleData';
+import { MediaPool } from './components/MediaPool';
+import { Player } from './components/Player';
+import { Timeline } from './components/Timeline';
+import { ExportModal } from './components/ExportModal';
+import { CodeViewerModal } from './components/CodeViewerModal';
+
+export default function App() {
+  // Media Pool State
+  const [mediaList, setMediaList] = useState<MediaItem[]>(() => INITIAL_SAMPLE_MEDIA);
+  const [isUploading, setIsUploading] = useState(false);
+
+  // Timeline State (pre-populated with 3 starter clips for immediate preview!)
+  const [timelineClips, setTimelineClips] = useState<TimelineClip[]>([
+    {
+      timelineId: 'tl_init_1',
+      mediaId: 'sample_img_1',
+      filename: 'cosmic_night.jpg',
+      originalName: 'Cosmic Night Sky.jpg',
+      type: 'image',
+      duration: 5,
+      url: '/samples/cosmic_night.jpg',
+      fit: 'contain',
+    },
+    {
+      timelineId: 'tl_init_2',
+      mediaId: 'sample_vid_1',
+      filename: 'countdown_test.mp4',
+      originalName: 'Motion Graphic Pattern.mp4',
+      type: 'video',
+      duration: 5,
+      url: '/samples/countdown_test.mp4',
+      fit: 'contain',
+    },
+    {
+      timelineId: 'tl_init_3',
+      mediaId: 'sample_img_3',
+      filename: 'emerald_horizon.jpg',
+      originalName: 'Emerald Horizon.jpg',
+      type: 'image',
+      duration: 5,
+      url: '/samples/emerald_horizon.jpg',
+      fit: 'contain',
+    },
+  ]);
+
+  // Audio Track State
+  const [audioConfig, setAudioConfig] = useState<AudioTrackConfig | null>({
+    mediaId: 'sample_aud_1',
+    filename: 'ambient_chill.mp3',
+    volume: 0.8,
+    loop: true,
+    muted: false,
+  });
+
+  // Player Settings
+  const [aspectRatio, setAspectRatio] = useState<'16:9' | '9:16' | '1:1'>('16:9');
+
+  // Modals
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isCodeModalOpen, setIsCodeModalOpen] = useState(false);
+
+  // Computed total timeline duration
+  const totalDuration = useMemo(() => {
+    return timelineClips.reduce((sum, clip) => sum + (Number(clip.duration) || 5), 0);
+  }, [timelineClips]);
+
+  // Active audio media item
+  const activeAudioMedia = useMemo(() => {
+    if (!audioConfig?.mediaId) return null;
+    return mediaList.find((m) => m.id === audioConfig.mediaId) || null;
+  }, [audioConfig, mediaList]);
+
+  // Upload handler for user files
+  const handleUpload = async (files: FileList | File[]) => {
+    setIsUploading(true);
+    const newItems: MediaItem[] = [];
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const isImg = ['jpg', 'jpeg', 'png', 'webp'].includes(ext);
+      const isAud = ['mp3', 'wav', 'm4a', 'ogg', 'aac'].includes(ext);
+      const mediaType = isImg ? 'image' : isAud ? 'audio' : 'video';
+
+      const localBlobUrl = URL.createObjectURL(file);
+      const tempId = `media_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+      let item: MediaItem = {
+        id: tempId,
+        filename: file.name,
+        originalName: file.name,
+        type: mediaType,
+        duration: isImg ? 5 : 0,
+        url: localBlobUrl,
+        size: file.size,
+      };
+
+      // Try uploading to backend server
+      try {
+        const formData = new FormData();
+        formData.append('file', file);
+
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          body: formData,
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          item = {
+            ...item,
+            filename: data.filename,
+            duration: data.duration || item.duration,
+            width: data.width,
+            height: data.height,
+            url: data.url,
+          };
+        }
+      } catch (err) {
+        console.warn('Backend upload skipped, using local URL preview:', err);
+      }
+
+      newItems.push(item);
+    }
+
+    setMediaList((prev) => [...newItems, ...prev]);
+    setIsUploading(false);
+  };
+
+  // Add media to visual timeline
+  const handleAddToTimeline = (mediaItem: MediaItem) => {
+    if (mediaItem.type === 'audio') {
+      handleSelectAudio(mediaItem.id);
+      return;
+    }
+
+    const newClip: TimelineClip = {
+      timelineId: `clip_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      mediaId: mediaItem.id,
+      filename: mediaItem.filename,
+      originalName: mediaItem.originalName,
+      type: mediaItem.type,
+      duration: mediaItem.duration > 0 ? mediaItem.duration : 5,
+      url: mediaItem.url,
+      fit: 'contain',
+    };
+
+    setTimelineClips((prev) => [...prev, newClip]);
+  };
+
+  // Reorder clips in timeline
+  const handleReorderClips = (startIndex: number, endIndex: number) => {
+    setTimelineClips((prev) => {
+      const result = [...prev];
+      const [removed] = result.splice(startIndex, 1);
+      result.splice(endIndex, 0, removed);
+      return result;
+    });
+  };
+
+  // Update image duration
+  const handleUpdateClipDuration = (timelineId: string, duration: number) => {
+    setTimelineClips((prev) =>
+      prev.map((c) => (c.timelineId === timelineId ? { ...c, duration: Math.max(0.5, duration) } : c))
+    );
+  };
+
+  // Update clip fit (contain / cover)
+  const handleUpdateClipFit = (timelineId: string, fit: 'cover' | 'contain') => {
+    setTimelineClips((prev) =>
+      prev.map((c) => (c.timelineId === timelineId ? { ...c, fit } : c))
+    );
+  };
+
+  // Remove clip from timeline
+  const handleRemoveClip = (timelineId: string) => {
+    setTimelineClips((prev) => prev.filter((c) => c.timelineId !== timelineId));
+  };
+
+  // Duplicate clip
+  const handleDuplicateClip = (timelineId: string) => {
+    const target = timelineClips.find((c) => c.timelineId === timelineId);
+    if (!target) return;
+    const clone: TimelineClip = {
+      ...target,
+      timelineId: `clip_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    };
+    const idx = timelineClips.findIndex((c) => c.timelineId === timelineId);
+    setTimelineClips((prev) => {
+      const next = [...prev];
+      next.splice(idx + 1, 0, clone);
+      return next;
+    });
+  };
+
+  // Audio track selector
+  const handleSelectAudio = (mediaId: string) => {
+    if (!mediaId) {
+      setAudioConfig(null);
+      return;
+    }
+    const item = mediaList.find((m) => m.id === mediaId);
+    if (!item) return;
+
+    setAudioConfig({
+      mediaId: item.id,
+      filename: item.filename,
+      volume: 0.8,
+      loop: true,
+      muted: false,
+    });
+  };
+
+  // Update audio config
+  const handleUpdateAudioConfig = (patch: Partial<AudioTrackConfig>) => {
+    setAudioConfig((prev) => (prev ? { ...prev, ...patch } : null));
+  };
+
+  // Delete from Media Pool
+  const handleDeleteMedia = (mediaId: string) => {
+    setMediaList((prev) => prev.filter((m) => m.id !== mediaId));
+    if (audioConfig?.mediaId === mediaId) {
+      setAudioConfig(null);
+    }
+  };
+
+  // Reload initial samples
+  const handleLoadSamples = () => {
+    setMediaList((prev) => {
+      const existingIds = new Set(prev.map((m) => m.id));
+      const additions = INITIAL_SAMPLE_MEDIA.filter((m) => !existingIds.has(m.id));
+      return [...prev, ...additions];
+    });
+  };
+
+  const handleClearTimeline = () => {
+    setTimelineClips([]);
+  };
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-neutral-950 text-neutral-100 overflow-hidden font-sans select-none">
+      {/* Top Navbar */}
+      <header className="h-14 bg-neutral-900 border-b border-neutral-800 px-4 flex items-center justify-between shrink-0 z-10">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center text-white font-bold shadow-md shadow-indigo-500/20">
+            <Film className="w-4 h-4" />
+          </div>
+          <div>
+            <h1 className="text-sm font-bold tracking-tight text-white flex items-center gap-2">
+              <span>Video Editor</span>
+              <span className="text-[10px] bg-indigo-950 text-indigo-300 border border-indigo-800/50 px-2 py-0.5 rounded-full font-mono">
+                Engine: FFmpeg / MoviePy
+              </span>
+            </h1>
+          </div>
+        </div>
+
+        {/* Right Actions */}
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={() => setIsCodeModalOpen(true)}
+            className="text-xs bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white px-3 py-1.5 rounded-lg border border-neutral-700 flex items-center gap-1.5 transition-colors"
+          >
+            <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Python Backend & Code</span>
+          </button>
+
+          <button
+            id="btn-export-header"
+            onClick={() => setIsExportModalOpen(true)}
+            className="text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded-lg shadow-lg shadow-indigo-600/30 flex items-center gap-2 transition-all active:scale-95"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Export Video</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace Area (Media Pool on Left, Preview Player on Right) */}
+      <div className="flex-1 flex overflow-hidden min-h-0">
+        <MediaPool
+          mediaList={mediaList}
+          onUpload={handleUpload}
+          onAddToTimeline={handleAddToTimeline}
+          onSelectAudioTrack={handleAddToTimeline}
+          onDeleteMedia={handleDeleteMedia}
+          onLoadSamples={handleLoadSamples}
+          selectedAudioId={audioConfig?.mediaId}
+          isUploading={isUploading}
+        />
+
+        <main className="flex-1 flex flex-col min-w-0 bg-neutral-950">
+          <Player
+            clips={timelineClips}
+            audioConfig={audioConfig}
+            audioMediaItem={activeAudioMedia}
+            aspectRatio={aspectRatio}
+            onAspectRatioChange={setAspectRatio}
+            totalDuration={totalDuration}
+          />
+        </main>
+      </div>
+
+      {/* Bottom Timeline */}
+      <Timeline
+        clips={timelineClips}
+        audioConfig={audioConfig}
+        mediaPool={mediaList}
+        onReorderClips={handleReorderClips}
+        onUpdateClipDuration={handleUpdateClipDuration}
+        onUpdateClipFit={handleUpdateClipFit}
+        onRemoveClip={handleRemoveClip}
+        onDuplicateClip={handleDuplicateClip}
+        onSelectAudio={handleSelectAudio}
+        onUpdateAudioConfig={handleUpdateAudioConfig}
+        onDropMediaFromPool={handleAddToTimeline}
+        onClearTimeline={handleClearTimeline}
+      />
+
+      {/* Export Modal */}
+      <ExportModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        clips={timelineClips}
+        audioConfig={audioConfig}
+        aspectRatio={aspectRatio}
+      />
+
+      {/* Code & Local Python Instructions Modal */}
+      <CodeViewerModal
+        isOpen={isCodeModalOpen}
+        onClose={() => setIsCodeModalOpen(false)}
+      />
+    </div>
+  );
+}

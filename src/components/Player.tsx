@@ -1,0 +1,515 @@
+import React, { useRef, useEffect, useState, useCallback } from 'react';
+import {
+  Play,
+  Pause,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  Maximize2,
+  Minimize2,
+  Monitor,
+  Smartphone,
+  Square,
+} from 'lucide-react';
+import { TimelineClip, AudioTrackConfig, MediaItem } from '../types';
+
+interface PlayerProps {
+  clips: TimelineClip[];
+  audioConfig: AudioTrackConfig | null;
+  audioMediaItem: MediaItem | null;
+  aspectRatio: '16:9' | '9:16' | '1:1';
+  onAspectRatioChange: (ratio: '16:9' | '9:16' | '1:1') => void;
+  totalDuration: number;
+}
+
+export const Player: React.FC<PlayerProps> = ({
+  clips,
+  audioConfig,
+  audioMediaItem,
+  aspectRatio,
+  onAspectRatioChange,
+  totalDuration,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const videoElementsMap = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const imagesMap = useRef<Map<string, HTMLImageElement>>(new Map());
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isAudioMuted, setIsAudioMuted] = useState(false);
+  const [volume, setVolume] = useState(0.8);
+
+  const animationFrameId = useRef<number | null>(null);
+  const lastTimestamp = useRef<number | null>(null);
+
+  // Initialize audio element
+  useEffect(() => {
+    if (!audioElementRef.current) {
+      audioElementRef.current = new Audio();
+    }
+    const audio = audioElementRef.current;
+
+    if (audioMediaItem?.url) {
+      audio.src = audioMediaItem.url;
+      audio.loop = audioConfig?.loop ?? true;
+      audio.volume = isAudioMuted ? 0 : volume * (audioConfig?.volume ?? 1);
+    } else {
+      audio.removeAttribute('src');
+      audio.pause();
+    }
+
+    return () => {
+      audio.pause();
+    };
+  }, [audioMediaItem, audioConfig, isAudioMuted, volume]);
+
+  // Preload images and prepare video elements
+  useEffect(() => {
+    clips.forEach((clip) => {
+      if (clip.type === 'image' && !imagesMap.current.has(clip.url)) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = clip.url;
+        imagesMap.current.set(clip.url, img);
+      } else if (clip.type === 'video' && !videoElementsMap.current.has(clip.url)) {
+        const vid = document.createElement('video');
+        vid.crossOrigin = 'anonymous';
+        vid.src = clip.url;
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.preload = 'auto';
+        videoElementsMap.current.set(clip.url, vid);
+      }
+    });
+  }, [clips]);
+
+  // Calculate resolution based on aspect ratio
+  const getCanvasDimensions = useCallback(() => {
+    switch (aspectRatio) {
+      case '9:16':
+        return { width: 720, height: 1280 };
+      case '1:1':
+        return { width: 1080, height: 1080 };
+      case '16:9':
+      default:
+        return { width: 1280, height: 720 };
+    }
+  }, [aspectRatio]);
+
+  // Render a frame at a specific timestamp
+  const renderFrame = useCallback(
+    (time: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const { width, height } = getCanvasDimensions();
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+
+      // Background clear
+      ctx.fillStyle = '#050608';
+      ctx.fillRect(0, 0, width, height);
+
+      if (clips.length === 0) {
+        ctx.fillStyle = '#475569';
+        ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('Timeline is empty', width / 2, height / 2 - 16);
+        ctx.font = '400 16px "Plus Jakarta Sans", sans-serif';
+        ctx.fillStyle = '#334155';
+        ctx.fillText('Add clips from the Media Pool to preview', width / 2, height / 2 + 18);
+        return;
+      }
+
+      // Find active clip at `time`
+      let accumulatedTime = 0;
+      let activeClip: TimelineClip | null = null;
+      let clipLocalTime = 0;
+
+      for (const clip of clips) {
+        const clipDuration = Number(clip.duration) || 5;
+        if (time >= accumulatedTime && time < accumulatedTime + clipDuration) {
+          activeClip = clip;
+          clipLocalTime = time - accumulatedTime;
+          break;
+        }
+        accumulatedTime += clipDuration;
+      }
+
+      // If exact end reached, show last clip
+      if (!activeClip && clips.length > 0) {
+        activeClip = clips[clips.length - 1];
+        clipLocalTime = activeClip.duration;
+      }
+
+      if (!activeClip) return;
+
+      if (activeClip.type === 'image') {
+        const img = imagesMap.current.get(activeClip.url);
+        if (img && img.complete && img.naturalWidth > 0) {
+          drawScaledMedia(ctx, img, width, height, activeClip.fit || 'contain');
+        } else {
+          // Loading fallback
+          ctx.fillStyle = '#1e293b';
+          ctx.fillRect(0, 0, width, height);
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '16px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(`Loading image: ${activeClip.originalName}...`, width / 2, height / 2);
+        }
+      } else if (activeClip.type === 'video') {
+        const vid = videoElementsMap.current.get(activeClip.url);
+        if (vid) {
+          // Seek video if needed
+          if (Math.abs(vid.currentTime - clipLocalTime) > 0.3) {
+            vid.currentTime = clipLocalTime;
+          }
+          if (isPlaying && vid.paused) {
+            vid.play().catch(() => {});
+          } else if (!isPlaying && !vid.paused) {
+            vid.pause();
+          }
+
+          if (vid.readyState >= 2) {
+            drawScaledMedia(ctx, vid, width, height, activeClip.fit || 'contain');
+          } else {
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(0, 0, width, height);
+            ctx.fillStyle = '#64748b';
+            ctx.font = '16px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(`Video: ${activeClip.originalName}`, width / 2, height / 2);
+          }
+        }
+      }
+    },
+    [clips, getCanvasDimensions, isPlaying]
+  );
+
+  // Helper to draw media with contain / letterbox logic
+  const drawScaledMedia = (
+    ctx: CanvasRenderingContext2D,
+    media: HTMLImageElement | HTMLVideoElement,
+    canvasW: number,
+    canvasH: number,
+    fit: 'cover' | 'contain'
+  ) => {
+    const mw = media instanceof HTMLVideoElement ? media.videoWidth : media.naturalWidth;
+    const mh = media instanceof HTMLVideoElement ? media.videoHeight : media.naturalHeight;
+    if (!mw || !mh) return;
+
+    const mediaAspect = mw / mh;
+    const canvasAspect = canvasW / canvasH;
+
+    let drawW: number;
+    let drawH: number;
+    let drawX: number;
+    let drawY: number;
+
+    if (fit === 'cover') {
+      if (mediaAspect > canvasAspect) {
+        drawH = canvasH;
+        drawW = canvasH * mediaAspect;
+      } else {
+        drawW = canvasW;
+        drawH = canvasW / mediaAspect;
+      }
+    } else {
+      // Contain (preserve full content with black bars)
+      if (mediaAspect > canvasAspect) {
+        drawW = canvasW;
+        drawH = canvasW / mediaAspect;
+      } else {
+        drawH = canvasH;
+        drawW = canvasH * mediaAspect;
+      }
+    }
+
+    drawX = (canvasW - drawW) / 2;
+    drawY = (canvasH - drawH) / 2;
+
+    ctx.drawImage(media, drawX, drawY, drawW, drawH);
+  };
+
+  // Playback Loop
+  const tick = useCallback(
+    (timestamp: number) => {
+      if (!lastTimestamp.current) {
+        lastTimestamp.current = timestamp;
+      }
+      const delta = (timestamp - lastTimestamp.current) / 1000;
+      lastTimestamp.current = timestamp;
+
+      setCurrentTime((prev) => {
+        const next = prev + delta;
+        if (next >= totalDuration) {
+          setIsPlaying(false);
+          lastTimestamp.current = null;
+          if (audioElementRef.current) audioElementRef.current.pause();
+          return 0;
+        }
+        return next;
+      });
+
+      animationFrameId.current = requestAnimationFrame(tick);
+    },
+    [totalDuration]
+  );
+
+  useEffect(() => {
+    if (isPlaying && totalDuration > 0) {
+      lastTimestamp.current = null;
+      animationFrameId.current = requestAnimationFrame(tick);
+
+      if (audioElementRef.current && audioMediaItem) {
+        const audio = audioElementRef.current;
+        audio.currentTime = currentTime % (audioMediaItem.duration || 60);
+        audio.play().catch(() => {});
+      }
+    } else {
+      if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current);
+      lastTimestamp.current = null;
+      if (audioElementRef.current) audioElementRef.current.pause();
+
+      // Pause any running videos
+      videoElementsMap.current.forEach((v) => v.pause());
+    }
+
+    return () => {
+      if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current);
+    };
+  }, [isPlaying, tick, totalDuration, audioMediaItem]);
+
+  // Re-render frame whenever currentTime, clips, or resolution change
+  useEffect(() => {
+    renderFrame(currentTime);
+  }, [currentTime, renderFrame]);
+
+  const handlePlayPause = () => {
+    if (totalDuration <= 0) return;
+    setIsPlaying((prev) => !prev);
+  };
+
+  const handleSeek = (time: number) => {
+    const clamped = Math.max(0, Math.min(totalDuration, time));
+    setCurrentTime(clamped);
+    if (audioElementRef.current && audioMediaItem) {
+      audioElementRef.current.currentTime = clamped % (audioMediaItem.duration || 60);
+    }
+  };
+
+  const handleReset = () => {
+    setIsPlaying(false);
+    setCurrentTime(0);
+    if (audioElementRef.current) {
+      audioElementRef.current.currentTime = 0;
+      audioElementRef.current.pause();
+    }
+  };
+
+  const toggleFullscreen = () => {
+    if (!containerRef.current) return;
+    if (!document.fullscreenElement) {
+      containerRef.current.requestFullscreen().catch(() => {});
+      setIsFullscreen(true);
+    } else {
+      document.exitFullscreen().catch(() => {});
+      setIsFullscreen(false);
+    }
+  };
+
+  // Keyboard shortcut listener (Space to play/pause)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handlePlayPause();
+      } else if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        handleSeek(currentTime - 1);
+      } else if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        handleSeek(currentTime + 1);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
+
+  const formatTime = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    const ms = Math.floor((sec % 1) * 10);
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}.${ms}`;
+  };
+
+  return (
+    <div className="flex-1 flex flex-col bg-neutral-950/80 items-center justify-center p-4 min-h-0 overflow-hidden">
+      {/* Top Bar with Aspect Ratio Switcher */}
+      <div className="w-full max-w-4xl flex items-center justify-between mb-3 px-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold text-neutral-400 uppercase tracking-wider">
+            Preview Monitor
+          </span>
+          <span className="text-[11px] bg-neutral-800 text-neutral-300 px-2 py-0.5 rounded font-mono">
+            {clips.length} clip{clips.length === 1 ? '' : 's'}
+          </span>
+        </div>
+
+        {/* Aspect Ratio Buttons */}
+        <div className="flex items-center gap-1 bg-neutral-900 border border-neutral-800 p-0.5 rounded-lg">
+          <button
+            onClick={() => onAspectRatioChange('16:9')}
+            title="16:9 Widescreen (YouTube, Desktop)"
+            className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
+              aspectRatio === '16:9'
+                ? 'bg-neutral-800 text-white font-medium shadow-sm'
+                : 'text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            <span>16:9</span>
+          </button>
+          <button
+            onClick={() => onAspectRatioChange('9:16')}
+            title="9:16 Vertical (TikTok, Reels, Shorts)"
+            className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
+              aspectRatio === '9:16'
+                ? 'bg-neutral-800 text-white font-medium shadow-sm'
+                : 'text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>9:16</span>
+          </button>
+          <button
+            onClick={() => onAspectRatioChange('1:1')}
+            title="1:1 Square (Instagram)"
+            className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
+              aspectRatio === '1:1'
+                ? 'bg-neutral-800 text-white font-medium shadow-sm'
+                : 'text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            <Square className="w-3.5 h-3.5" />
+            <span>1:1</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Video Canvas Container */}
+      <div
+        ref={containerRef}
+        className={`relative bg-black rounded-xl border border-neutral-800 shadow-2xl overflow-hidden flex items-center justify-center transition-all ${
+          aspectRatio === '9:16'
+            ? 'h-[440px] max-h-[50vh] aspect-[9/16]'
+            : aspectRatio === '1:1'
+            ? 'h-[440px] max-h-[50vh] aspect-square'
+            : 'w-full max-w-4xl aspect-[16/9] max-h-[52vh]'
+        }`}
+      >
+        <canvas ref={canvasRef} className="w-full h-full object-contain" />
+
+        {/* Audio Track Indicator Pill */}
+        {audioMediaItem && (
+          <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md border border-neutral-700/60 px-2.5 py-1 rounded-full flex items-center gap-1.5 text-xs text-emerald-300">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="truncate max-w-[140px]">{audioMediaItem.originalName}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Player Controls */}
+      <div className="w-full max-w-4xl mt-3 bg-neutral-900/90 border border-neutral-800 rounded-xl p-3 shadow-lg flex flex-col gap-2">
+        {/* Scrubber */}
+        <div className="flex items-center gap-3">
+          <input
+            type="range"
+            min={0}
+            max={Math.max(1, totalDuration)}
+            step={0.05}
+            value={currentTime}
+            onChange={(e) => handleSeek(parseFloat(e.target.value))}
+            className="w-full h-1.5 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-indigo-500 hover:accent-indigo-400"
+          />
+        </div>
+
+        {/* Control Buttons & Timestamp */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={handleReset}
+              title="Reset to start"
+              className="p-1.5 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-neutral-200 transition-colors"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+
+            <button
+              id="player-play-btn"
+              onClick={handlePlayPause}
+              disabled={totalDuration <= 0}
+              title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+              className="p-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-medium shadow-md transition-all flex items-center justify-center"
+            >
+              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+            </button>
+
+            <div className="font-mono text-xs text-neutral-300 flex items-center gap-1">
+              <span className="text-white font-medium">{formatTime(currentTime)}</span>
+              <span className="text-neutral-500">/</span>
+              <span className="text-neutral-400">{formatTime(totalDuration)}</span>
+            </div>
+          </div>
+
+          {/* Volume and Fullscreen */}
+          <div className="flex items-center gap-3">
+            {audioMediaItem && (
+              <div className="flex items-center gap-1.5 text-neutral-400">
+                <button
+                  onClick={() => setIsAudioMuted(!isAudioMuted)}
+                  className="p-1.5 hover:text-neutral-200 rounded"
+                >
+                  {isAudioMuted ? (
+                    <VolumeX className="w-4 h-4 text-red-400" />
+                  ) : (
+                    <Volume2 className="w-4 h-4 text-emerald-400" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={isAudioMuted ? 0 : volume}
+                  onChange={(e) => {
+                    setVolume(parseFloat(e.target.value));
+                    setIsAudioMuted(false);
+                  }}
+                  className="w-16 h-1 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                />
+              </div>
+            )}
+
+            <button
+              onClick={toggleFullscreen}
+              title="Toggle fullscreen"
+              className="p-1.5 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-neutral-200 transition-colors"
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
