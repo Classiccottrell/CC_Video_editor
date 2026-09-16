@@ -155,29 +155,46 @@ app.post("/api/export", async (req, res) => {
         const dur = Math.max(0.5, parseFloat(clip.duration || 5));
         totalVisualDuration += dur;
         ffmpegArgs.push("-loop", "1", "-t", String(dur), "-i", filePath);
+        filterComplex.push(
+          `[${i}:v]scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
+        );
       } else {
-        // Video clip trimming support
+        // Video clip trimming & looping support
         const trimStart = Math.max(0, parseFloat(clip.trimStart ?? 0));
-        let clipDur = parseFloat(clip.duration);
-        if (typeof clip.trimEnd === "number" && clip.trimEnd > trimStart) {
-          clipDur = Math.max(0.2, clip.trimEnd - trimStart);
-        } else if (!clipDur || isNaN(clipDur)) {
-          clipDur = 5.0;
-        }
-        totalVisualDuration += clipDur;
+        const hasTrimEnd = typeof clip.trimEnd === "number" && clip.trimEnd > trimStart;
+        const targetDur = Math.max(0.2, parseFloat(clip.duration || 5));
 
-        // Apply trimming at the input level for high performance and accurate seeking
-        if (trimStart > 0) {
-          ffmpegArgs.push("-ss", String(trimStart), "-t", String(clipDur), "-i", filePath);
+        const segDur = hasTrimEnd
+          ? Math.max(0.1, clip.trimEnd - trimStart)
+          : Math.max(0.1, parseFloat(clip.sourceDuration || targetDur));
+        const trimEnd = hasTrimEnd ? clip.trimEnd : trimStart + segDur;
+
+        ffmpegArgs.push("-i", filePath);
+
+        if (clip.loop && targetDur > segDur) {
+          // Looped video clip: set exact targetFps before loop to guarantee buffer frame count
+          const loopFrames = Math.max(1, Math.round(segDur * targetFps));
+          filterComplex.push(
+            `[${i}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},` +
+              `setpts=PTS-STARTPTS,fps=${targetFps},` +
+              `loop=loop=-1:size=${loopFrames}:start=0,` +
+              `trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,` +
+              `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
+              `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[v${i}]`
+          );
+          totalVisualDuration += targetDur;
         } else {
-          ffmpegArgs.push("-t", String(clipDur), "-i", filePath);
+          // Standard trimmed or untrimmed clip
+          const actualDur = hasTrimEnd ? segDur : targetDur;
+          filterComplex.push(
+            `[${i}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},` +
+              `setpts=PTS-STARTPTS,` +
+              `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
+              `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
+          );
+          totalVisualDuration += actualDur;
         }
       }
-
-      // Scale, pad (letterbox/pillarbox) to target aspect ratio and uniform fps
-      filterComplex.push(
-        `[${i}:v]scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
-      );
     }
 
     // Concat visual streams
@@ -269,10 +286,19 @@ app.post("/api/export", async (req, res) => {
       if (fs.existsSync(audioPath)) {
         ffmpegArgs.push("-i", audioPath);
         const volume = typeof audioTrack.volume === "number" ? audioTrack.volume : 1.0;
+        const audioTrimStart = Math.max(0, parseFloat(audioTrack.trimStart || 0));
+        const hasAudioTrimEnd = typeof audioTrack.trimEnd === "number" && audioTrack.trimEnd > audioTrimStart;
+
+        let atrimFilter = `atrim=start=${audioTrimStart.toFixed(3)}`;
+        if (hasAudioTrimEnd) {
+          atrimFilter += `:end=${audioTrack.trimEnd.toFixed(3)}`;
+        }
+        atrimFilter += ",asetpts=PTS-STARTPTS";
+
         if (audioTrack.loop) {
-          filterComplex.push(`[${audioIndex}:a]aloop=loop=-1:size=2e+09,volume=${volume}[outa]`);
+          filterComplex.push(`[${audioIndex}:a]${atrimFilter},aloop=loop=-1:size=2e+09,volume=${volume}[outa]`);
         } else {
-          filterComplex.push(`[${audioIndex}:a]volume=${volume}[outa]`);
+          filterComplex.push(`[${audioIndex}:a]${atrimFilter},volume=${volume}[outa]`);
         }
         hasAudio = true;
       }

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { TimelineClip, AudioTrackConfig, MediaItem, TextOverlay } from '../types';
 import { TrimInspector } from './TrimInspector';
+import { AudioTrimInspector } from './AudioTrimInspector';
 
 interface TimelineProps {
   clips: TimelineClip[];
@@ -27,6 +28,7 @@ interface TimelineProps {
   onUpdateClipDuration: (timelineId: string, duration: number) => void;
   onUpdateClipFit: (timelineId: string, fit: 'cover' | 'contain') => void;
   onUpdateClipTrim: (timelineId: string, trimStart: number, trimEnd: number) => void;
+  onUpdateClipLoop?: (timelineId: string, loop: boolean, duration?: number) => void;
   onRemoveClip: (timelineId: string) => void;
   onDuplicateClip: (timelineId: string) => void;
   onSelectAudio: (mediaId: string) => void;
@@ -47,6 +49,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   onUpdateClipDuration,
   onUpdateClipFit,
   onUpdateClipTrim,
+  onUpdateClipLoop,
   onRemoveClip,
   onDuplicateClip,
   onSelectAudio,
@@ -60,9 +63,11 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [isDropTargetActive, setIsDropTargetActive] = useState(false);
   const [trimmingClipId, setTrimmingClipId] = useState<string | null>(null);
+  const [isAudioTrimming, setIsAudioTrimming] = useState<boolean>(false);
 
   const totalDuration = clips.reduce((sum, c) => sum + (Number(c.duration) || 5), 0);
   const audioTracks = mediaPool.filter((m) => m.type === 'audio');
+  const activeAudioMedia = mediaPool.find((m) => m.id === audioConfig?.mediaId) || null;
 
   const trimmingClip = clips.find((c) => c.timelineId === trimmingClipId) || null;
 
@@ -185,6 +190,7 @@ export const Timeline: React.FC<TimelineProps> = ({
           <TrimInspector
             clip={trimmingClip}
             onUpdateTrim={onUpdateClipTrim}
+            onUpdateLoop={onUpdateClipLoop}
             onClose={() => setTrimmingClipId(null)}
           />
         )}
@@ -335,13 +341,39 @@ export const Timeline: React.FC<TimelineProps> = ({
                               <span className="text-[10px] text-neutral-400">sec</span>
                             </div>
                           ) : (
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-mono text-purple-300 font-semibold">
-                                {clip.duration.toFixed(1)}s
-                              </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {clip.loop ? (
+                                <div className="flex items-center gap-1" title="Adjust looped clip duration">
+                                  <input
+                                    type="number"
+                                    min={0.5}
+                                    max={60}
+                                    step={0.5}
+                                    value={clip.duration}
+                                    onChange={(e) =>
+                                      onUpdateClipDuration(
+                                        clip.timelineId,
+                                        Math.max(0.5, parseFloat(e.target.value) || 5)
+                                      )
+                                    }
+                                    className="w-12 bg-neutral-900 border border-indigo-500/60 text-xs font-mono text-center rounded text-indigo-300 py-0.5 focus:border-indigo-400 focus:outline-none"
+                                  />
+                                  <span className="text-[10px] text-indigo-400 font-mono">sec</span>
+                                </div>
+                              ) : (
+                                <span className="text-xs font-mono text-purple-300 font-semibold">
+                                  {clip.duration.toFixed(1)}s
+                                </span>
+                              )}
                               {isTrimmed && (
                                 <span className="text-[10px] bg-indigo-950 text-indigo-300 px-1 py-0.2 rounded border border-indigo-800">
                                   Trimmed
+                                </span>
+                              )}
+                              {clip.loop && (
+                                <span className="text-[10px] bg-indigo-900/60 text-indigo-200 px-1 py-0.2 rounded border border-indigo-700 flex items-center gap-0.5 font-medium">
+                                  <Repeat className="w-2.5 h-2.5 text-indigo-300" />
+                                  <span>Loop</span>
                                 </span>
                               )}
                             </div>
@@ -351,22 +383,48 @@ export const Timeline: React.FC<TimelineProps> = ({
                         {/* Action buttons */}
                         <div className="flex items-center gap-1">
                           {!isImage && (
-                            <button
-                              onClick={() =>
-                                setTrimmingClipId(
-                                  trimmingClipId === clip.timelineId ? null : clip.timelineId
-                                )
-                              }
-                              title="Trim video clip start and end"
-                              className={`text-[10px] px-2 py-0.5 rounded flex items-center gap-1 transition-colors ${
-                                isTrimmingThis
-                                  ? 'bg-indigo-600 text-white font-medium'
-                                  : 'bg-neutral-900 border border-neutral-700 text-indigo-300 hover:text-white hover:bg-neutral-800'
-                              }`}
-                            >
-                              <Scissors className="w-2.5 h-2.5" />
-                              <span>Trim</span>
-                            </button>
+                            <>
+                              <button
+                                onClick={() =>
+                                  setTrimmingClipId(
+                                    trimmingClipId === clip.timelineId ? null : clip.timelineId
+                                  )
+                                }
+                                title="Trim video clip start and end"
+                                className={`text-[10px] px-2 py-0.5 rounded flex items-center gap-1 transition-colors ${
+                                  isTrimmingThis
+                                    ? 'bg-indigo-600 text-white font-medium'
+                                    : 'bg-neutral-900 border border-neutral-700 text-indigo-300 hover:text-white hover:bg-neutral-800'
+                                }`}
+                              >
+                                <Scissors className="w-2.5 h-2.5" />
+                                <span>Trim</span>
+                              </button>
+
+                              <button
+                                onClick={() => {
+                                  const nextLoop = !clip.loop;
+                                  const segDur = (clip.trimEnd !== undefined && clip.trimStart !== undefined)
+                                    ? Math.max(0.2, clip.trimEnd - clip.trimStart)
+                                    : (clip.sourceDuration || clip.duration || 5);
+                                  const newDur = nextLoop
+                                    ? Math.max(clip.duration, parseFloat((segDur * 2).toFixed(1)))
+                                    : segDur;
+                                  if (onUpdateClipLoop) {
+                                    onUpdateClipLoop(clip.timelineId, nextLoop, newDur);
+                                  }
+                                }}
+                                title={clip.loop ? 'Turn off video loop' : 'Loop video clip'}
+                                className={`text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 transition-colors ${
+                                  clip.loop
+                                    ? 'bg-indigo-600 text-white font-medium shadow-sm'
+                                    : 'bg-neutral-900 border border-neutral-700 text-neutral-400 hover:text-white hover:bg-neutral-800'
+                                }`}
+                              >
+                                <Repeat className="w-2.5 h-2.5" />
+                                <span>{clip.loop ? 'Looped' : 'Loop'}</span>
+                              </button>
+                            </>
                           )}
 
                           <button
@@ -474,14 +532,34 @@ export const Timeline: React.FC<TimelineProps> = ({
 
         {/* 3. Audio Track Lane */}
         <div className="bg-neutral-950/70 border border-neutral-800 rounded-xl p-3">
+          {/* If audio trimmer is open, display AudioTrimInspector */}
+          {isAudioTrimming && audioConfig?.filename && (
+            <AudioTrimInspector
+              audioConfig={audioConfig}
+              audioMediaItem={activeAudioMedia}
+              onUpdateTrim={(start, end) => {
+                onUpdateAudioConfig({ trimStart: start, trimEnd: end });
+              }}
+              onClose={() => setIsAudioTrimming(false)}
+            />
+          )}
+
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-2 text-xs font-medium text-neutral-300">
               <Music className="w-3.5 h-3.5 text-emerald-400" />
               <span>Audio Track (Background Music)</span>
+              {audioConfig?.filename && ((audioConfig.trimStart && audioConfig.trimStart > 0) || (audioConfig.trimEnd !== undefined && activeAudioMedia && audioConfig.trimEnd < activeAudioMedia.duration - 0.2)) && (
+                <span className="text-[10px] bg-emerald-950 text-emerald-300 border border-emerald-800 px-1.5 py-0.5 rounded font-mono">
+                  Trimmed: {((audioConfig.trimEnd ?? activeAudioMedia?.duration ?? 30) - (audioConfig.trimStart || 0)).toFixed(1)}s
+                </span>
+              )}
             </div>
             {audioConfig?.filename && (
               <button
-                onClick={() => onSelectAudio('')}
+                onClick={() => {
+                  onSelectAudio('');
+                  setIsAudioTrimming(false);
+                }}
                 className="text-[11px] text-red-400 hover:underline"
               >
                 Clear Audio
@@ -494,7 +572,10 @@ export const Timeline: React.FC<TimelineProps> = ({
             <div className="flex items-center gap-2 flex-1 min-w-[220px]">
               <select
                 value={audioConfig?.mediaId || ''}
-                onChange={(e) => onSelectAudio(e.target.value)}
+                onChange={(e) => {
+                  onSelectAudio(e.target.value);
+                  setIsAudioTrimming(false);
+                }}
                 className="flex-1 bg-neutral-950 border border-neutral-700 text-xs text-neutral-200 rounded-lg px-3 py-1.5 focus:border-emerald-500 focus:outline-none"
               >
                 <option value="">(No Background Audio - Silent / Original Audio)</option>
@@ -509,6 +590,20 @@ export const Timeline: React.FC<TimelineProps> = ({
             {/* Audio Controls if audio selected */}
             {audioConfig?.filename && (
               <div className="flex items-center gap-4 text-xs">
+                {/* Trim button */}
+                <button
+                  onClick={() => setIsAudioTrimming(!isAudioTrimming)}
+                  className={`text-[11px] px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition-colors border ${
+                    isAudioTrimming
+                      ? 'bg-emerald-600 text-white border-emerald-500 font-medium shadow-sm'
+                      : 'bg-neutral-950 text-neutral-300 border-neutral-700 hover:text-white hover:bg-neutral-800'
+                  }`}
+                  title="Trim audio track start and end"
+                >
+                  <Scissors className="w-3 h-3 text-emerald-400" />
+                  <span>Trim</span>
+                </button>
+
                 {/* Loop toggle */}
                 <label className="flex items-center gap-1.5 cursor-pointer text-neutral-300 hover:text-white">
                   <input

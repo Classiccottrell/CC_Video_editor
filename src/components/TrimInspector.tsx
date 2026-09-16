@@ -8,18 +8,21 @@ import {
   Pause,
   Clock,
   Film,
+  Repeat,
 } from 'lucide-react';
 import { TimelineClip } from '../types';
 
 interface TrimInspectorProps {
   clip: TimelineClip;
   onUpdateTrim: (timelineId: string, trimStart: number, trimEnd: number) => void;
+  onUpdateLoop?: (timelineId: string, loop: boolean, duration?: number) => void;
   onClose: () => void;
 }
 
 export const TrimInspector: React.FC<TrimInspectorProps> = ({
   clip,
   onUpdateTrim,
+  onUpdateLoop,
   onClose,
 }) => {
   const maxDuration = clip.sourceDuration || clip.duration || 10;
@@ -28,11 +31,14 @@ export const TrimInspector: React.FC<TrimInspectorProps> = ({
 
   const [trimStart, setTrimStart] = useState<number>(initialStart);
   const [trimEnd, setTrimEnd] = useState<number>(initialEnd);
-  const [isPlayingSegment, setIsPlayingSegment] = useState(false);
+  const [isLooping, setIsLooping] = useState<boolean>(Boolean(clip.loop));
+  const [targetDuration, setTargetDuration] = useState<number>(clip.duration || (initialEnd - initialStart));
 
   useEffect(() => {
     setTrimStart(clip.trimStart || 0);
     setTrimEnd(clip.trimEnd !== undefined ? clip.trimEnd : maxDuration);
+    setIsLooping(Boolean(clip.loop));
+    setTargetDuration(clip.duration || (clip.trimEnd ? clip.trimEnd - (clip.trimStart || 0) : maxDuration));
   }, [clip, maxDuration]);
 
   const activeDuration = Math.max(0.1, trimEnd - trimStart);
@@ -50,19 +56,29 @@ export const TrimInspector: React.FC<TrimInspectorProps> = ({
 
   const handleApply = () => {
     onUpdateTrim(clip.timelineId, trimStart, trimEnd);
+    if (onUpdateLoop) {
+      onUpdateLoop(clip.timelineId, isLooping, isLooping ? targetDuration : (trimEnd - trimStart));
+    }
     onClose();
   };
 
   const handleReset = () => {
     setTrimStart(0);
     setTrimEnd(maxDuration);
+    setIsLooping(false);
+    setTargetDuration(maxDuration);
     onUpdateTrim(clip.timelineId, 0, maxDuration);
+    if (onUpdateLoop) {
+      onUpdateLoop(clip.timelineId, false, maxDuration);
+    }
   };
 
   // Percentages for the dual range track
   const startPercent = Math.min(100, Math.max(0, (trimStart / maxDuration) * 100));
   const endPercent = Math.min(100, Math.max(0, (trimEnd / maxDuration) * 100));
   const widthPercent = Math.max(0, endPercent - startPercent);
+
+  const loopsRequired = activeDuration > 0 ? (targetDuration / activeDuration).toFixed(1) : '1.0';
 
   return (
     <div className="bg-neutral-900 border border-neutral-700/80 rounded-xl p-4 shadow-xl mb-3 animate-in fade-in slide-in-from-bottom-2 duration-150">
@@ -74,13 +90,13 @@ export const TrimInspector: React.FC<TrimInspectorProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-white">Video Trimming:</span>
+              <span className="text-xs font-semibold text-white">Video Trimming & Looping:</span>
               <span className="text-xs text-indigo-300 font-medium truncate max-w-[200px]">
                 {clip.originalName}
               </span>
             </div>
             <span className="text-[11px] text-neutral-400">
-              Adjust handles at start and end to trim clip duration
+              Adjust handles to trim in/out points, or loop clip for extended playback
             </span>
           </div>
         </div>
@@ -98,7 +114,7 @@ export const TrimInspector: React.FC<TrimInspectorProps> = ({
             className="text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 px-3 py-1 rounded-lg flex items-center gap-1.5 transition-colors shadow-sm"
           >
             <Check className="w-3.5 h-3.5" />
-            <span>Apply Trim</span>
+            <span>Apply</span>
           </button>
           <button
             onClick={onClose}
@@ -167,7 +183,7 @@ export const TrimInspector: React.FC<TrimInspectorProps> = ({
         </div>
 
         {/* Precise Numerical Sliders & Readout */}
-        <div className="grid grid-cols-3 gap-3 text-xs">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           {/* Start Handle Control */}
           <div className="bg-neutral-950/60 border border-neutral-800 rounded-lg p-2.5">
             <div className="flex items-center justify-between text-neutral-400 mb-1">
@@ -211,18 +227,78 @@ export const TrimInspector: React.FC<TrimInspectorProps> = ({
           {/* Summary Box */}
           <div className="bg-neutral-950/60 border border-neutral-800 rounded-lg p-2.5 flex flex-col justify-center">
             <div className="flex justify-between items-center text-neutral-400">
-              <span>Active Duration:</span>
+              <span>Segment Cycle:</span>
               <span className="font-mono text-indigo-400 font-bold text-sm">
                 {activeDuration.toFixed(1)}s
               </span>
             </div>
             <div className="flex justify-between items-center text-[10px] text-neutral-500 mt-1">
               <span>Original: {maxDuration.toFixed(1)}s</span>
-              <span>Cut off: -{trimmedOff.toFixed(1)}s</span>
+              <span>Trimmed out: -{trimmedOff.toFixed(1)}s</span>
             </div>
           </div>
+        </div>
+
+        {/* Video Looping Options */}
+        <div className="bg-neutral-950/80 border border-indigo-900/40 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 cursor-pointer text-neutral-200 hover:text-white font-medium">
+              <input
+                type="checkbox"
+                checked={isLooping}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setIsLooping(checked);
+                  if (checked && targetDuration <= activeDuration) {
+                    setTargetDuration(parseFloat((activeDuration * 2).toFixed(1)));
+                  }
+                }}
+                className="rounded border-neutral-700 bg-neutral-800 text-indigo-600 focus:ring-indigo-500"
+              />
+              <Repeat className={`w-3.5 h-3.5 ${isLooping ? 'text-indigo-400' : 'text-neutral-400'}`} />
+              <span>Loop Video Clip</span>
+            </label>
+
+            {isLooping && (
+              <span className="text-[11px] text-indigo-300/80 bg-indigo-950/60 border border-indigo-800/40 px-2 py-0.5 rounded">
+                Plays ~{loopsRequired}x repeats
+              </span>
+            )}
+          </div>
+
+          {isLooping && (
+            <div className="flex items-center gap-3">
+              <span className="text-neutral-400 text-[11px]">Total Loop Duration:</span>
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min={activeDuration}
+                  max={60}
+                  step={0.5}
+                  value={targetDuration}
+                  onChange={(e) => setTargetDuration(Math.max(activeDuration, parseFloat(e.target.value) || activeDuration))}
+                  className="w-16 bg-neutral-900 border border-indigo-600/50 text-xs text-white font-mono text-center rounded py-1 focus:border-indigo-400 focus:outline-none"
+                />
+                <span className="text-[10px] text-neutral-400">sec</span>
+              </div>
+
+              {/* Multiplier shortcuts */}
+              <div className="flex items-center gap-1">
+                {[2, 3, 4].map((mult) => (
+                  <button
+                    key={mult}
+                    onClick={() => setTargetDuration(parseFloat((activeDuration * mult).toFixed(1)))}
+                    className="text-[10px] bg-neutral-800 hover:bg-neutral-700 text-neutral-300 px-1.5 py-0.5 rounded border border-neutral-700 transition-colors"
+                  >
+                    {mult}x
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>
   );
 };
+

@@ -26,6 +26,8 @@ export interface TimelineClip {
   trimStart?: number; // seconds from source start
   trimEnd?: number; // seconds from source start
   sourceDuration?: number; // original duration of the video asset
+  loop?: boolean; // whether to loop this video clip
+  loopCount?: number; // multiplier or repeat count
 }
 
 export type TextFontFamily = 'sans-serif' | 'serif' | 'monospace' | 'impact' | 'cursive';
@@ -51,6 +53,9 @@ export interface AudioTrackConfig {
   volume: number; // 0 to 1
   loop: boolean;
   muted: boolean;
+  trimStart?: number; // seconds from source start
+  trimEnd?: number; // seconds from source start
+  sourceDuration?: number; // original total duration of audio file
 }
 
 export interface ExportSettings {

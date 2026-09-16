@@ -55,6 +55,7 @@ class TimelineClipModel(BaseModel):
     trimStart: Optional[float] = 0.0
     trimEnd: Optional[float] = None
     sourceDuration: Optional[float] = None
+    loop: Optional[bool] = False
 
 class TextOverlayModel(BaseModel):
     id: Optional[str] = None
@@ -73,6 +74,9 @@ class AudioTrackModel(BaseModel):
     filename: str
     volume: float = 1.0
     loop: bool = True
+    trimStart: Optional[float] = 0.0
+    trimEnd: Optional[float] = None
+    sourceDuration: Optional[float] = None
 
 class ExportRequestModel(BaseModel):
     clips: List[TimelineClipModel]
@@ -200,6 +204,11 @@ def render_with_moviepy(req: ExportRequestModel, output_path: Path):
             trim_end = min(clip.duration, max(trim_start + 0.1, trim_end))
             clip = clip.subclip(trim_start, trim_end)
 
+            # Looping support
+            target_dur = max(0.2, float(item.duration or 5.0))
+            if item.loop and target_dur > clip.duration:
+                clip = vfx.loop(clip, duration=target_dur)
+
             clip = clip.resize(height=h) if clip.w / clip.h > w / h else clip.resize(width=w)
             clip = clip.on_color(size=(w, h), color=(0, 0, 0), pos="center")
             clip = clip.set_fps(fps)
@@ -221,6 +230,12 @@ def render_with_moviepy(req: ExportRequestModel, output_path: Path):
 
         if audio_path.exists():
             audio_clip = AudioFileClip(str(audio_path))
+            # Audio trimming support
+            a_trim_start = max(0.0, float(req.audioTrack.trimStart or 0.0))
+            a_trim_end = float(req.audioTrack.trimEnd) if req.audioTrack.trimEnd is not None else audio_clip.duration
+            a_trim_end = min(audio_clip.duration, max(a_trim_start + 0.1, a_trim_end))
+            audio_clip = audio_clip.subclip(a_trim_start, a_trim_end)
+
             vol = float(req.audioTrack.volume) if req.audioTrack.volume is not None else 1.0
             if vol != 1.0:
                 audio_clip = audio_clip.volumex(vol)
@@ -276,23 +291,50 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
             dur = max(0.5, float(item.duration or 5.0))
             input_args.extend(["-loop", "1", "-t", str(dur), "-i", str(clip_path)])
             total_duration += dur
+            filter_parts.append(
+                f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps}[v{idx}]"
+            )
         else:
-            # Video trimming support
+            # Video trimming and looping support
             trim_start = max(0.0, float(item.trimStart or 0.0))
-            clip_dur = float(item.duration or 5.0)
-            if item.trimEnd is not None and item.trimEnd > trim_start:
-                clip_dur = max(0.2, item.trimEnd - trim_start)
-            total_duration += clip_dur
-            if trim_start > 0:
-                input_args.extend(["-ss", str(trim_start), "-t", str(clip_dur), "-i", str(clip_path)])
-            else:
-                input_args.extend(["-t", str(clip_dur), "-i", str(clip_path)])
+            has_trim_end = item.trimEnd is not None and float(item.trimEnd) > trim_start
+            target_dur = max(0.2, float(item.duration or 5.0))
 
-        # Scale and pad to uniform resolution & aspect ratio
-        filter_parts.append(
-            f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
-            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps}[v{idx}]"
-        )
+            if has_trim_end:
+                trim_end = float(item.trimEnd)
+                seg_dur = max(0.1, trim_end - trim_start)
+            else:
+                seg_dur = max(0.1, float(item.sourceDuration or target_dur))
+                trim_end = trim_start + seg_dur
+
+            input_args.extend(["-i", str(clip_path)])
+
+            if item.loop and target_dur > seg_dur:
+                # Looped video clip: set exact output fps before loop filter to ensure accurate frame buffer size
+                loop_frames = max(1, int(round(seg_dur * fps)))
+                v_filter = (
+                    f"[{idx}:v]trim=start={trim_start:.3f}:end={trim_end:.3f},"
+                    f"setpts=PTS-STARTPTS,"
+                    f"fps={fps},"
+                    f"loop=loop=-1:size={loop_frames}:start=0,"
+                    f"trim=duration={target_dur:.3f},"
+                    f"setpts=PTS-STARTPTS,"
+                    f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                    f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[v{idx}]"
+                )
+                total_duration += target_dur
+            else:
+                actual_dur = seg_dur if has_trim_end else target_dur
+                v_filter = (
+                    f"[{idx}:v]trim=start={trim_start:.3f}:end={trim_end:.3f},"
+                    f"setpts=PTS-STARTPTS,"
+                    f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                    f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps}[v{idx}]"
+                )
+                total_duration += actual_dur
+
+            filter_parts.append(v_filter)
 
     # Concat visual streams
     v_inputs = "".join(f"[v{i}]" for i in range(len(req.clips)))
@@ -363,11 +405,19 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
 
         if audio_path.exists():
             cmd.extend(["-i", str(audio_path)])
-            vol = float(req.audioTrack.volume or 1.0)
+            vol = float(req.audioTrack.volume if req.audioTrack.volume is not None else 1.0)
+            a_trim_start = max(0.0, float(req.audioTrack.trimStart or 0.0))
+            a_has_trim_end = req.audioTrack.trimEnd is not None and float(req.audioTrack.trimEnd) > a_trim_start
+
+            atrim_filter = f"atrim=start={a_trim_start:.3f}"
+            if a_has_trim_end:
+                atrim_filter += f":end={float(req.audioTrack.trimEnd):.3f}"
+            atrim_filter += ",asetpts=PTS-STARTPTS"
+
             if req.audioTrack.loop:
-                filter_parts.append(f"[{audio_idx}:a]aloop=loop=-1:size=2e+09,volume={vol}[outa]")
+                filter_parts.append(f"[{audio_idx}:a]{atrim_filter},aloop=loop=-1:size=2e+09,volume={vol}[outa]")
             else:
-                filter_parts.append(f"[{audio_idx}:a]volume={vol}[outa]")
+                filter_parts.append(f"[{audio_idx}:a]{atrim_filter},volume={vol}[outa]")
             has_audio = True
 
     if has_audio:

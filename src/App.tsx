@@ -209,12 +209,36 @@ export default function App() {
     setTimelineClips((prev) =>
       prev.map((c) => {
         if (c.timelineId === timelineId) {
-          const newDuration = Math.max(0.2, trimEnd - trimStart);
+          const segDuration = Math.max(0.2, trimEnd - trimStart);
+          // If looped, keep the existing extended duration if greater than segment duration
+          const newDuration = c.loop && c.duration >= segDuration ? c.duration : segDuration;
           return {
             ...c,
             trimStart,
             trimEnd,
             duration: parseFloat(newDuration.toFixed(2)),
+          };
+        }
+        return c;
+      })
+    );
+  };
+
+  // Video looping handler
+  const handleUpdateClipLoop = (timelineId: string, loop: boolean, targetDuration?: number) => {
+    setTimelineClips((prev) =>
+      prev.map((c) => {
+        if (c.timelineId === timelineId) {
+          const segDur = (c.trimEnd !== undefined && c.trimStart !== undefined)
+            ? Math.max(0.2, c.trimEnd - c.trimStart)
+            : (c.sourceDuration || c.duration || 5);
+          const newDur = targetDuration && targetDuration > 0
+            ? targetDuration
+            : (loop ? parseFloat((segDur * 2).toFixed(1)) : segDur);
+          return {
+            ...c,
+            loop,
+            duration: parseFloat(newDur.toFixed(2)),
           };
         }
         return c;
@@ -292,6 +316,9 @@ export default function App() {
       volume: 0.8,
       loop: true,
       muted: false,
+      trimStart: 0,
+      trimEnd: item.duration || 30,
+      sourceDuration: item.duration || 30,
     });
   };
 
@@ -396,6 +423,7 @@ export default function App() {
         onUpdateClipDuration={handleUpdateClipDuration}
         onUpdateClipFit={handleUpdateClipFit}
         onUpdateClipTrim={handleUpdateClipTrim}
+        onUpdateClipLoop={handleUpdateClipLoop}
         onRemoveClip={handleRemoveClip}
         onDuplicateClip={handleDuplicateClip}
         onSelectAudio={handleSelectAudio}

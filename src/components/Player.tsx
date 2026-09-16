@@ -56,7 +56,7 @@ export const Player: React.FC<PlayerProps> = ({
 
     if (audioMediaItem?.url) {
       audio.src = audioMediaItem.url;
-      audio.loop = audioConfig?.loop ?? true;
+      audio.loop = false; // Managed manually for precise trim start/end and looping
       audio.volume = isAudioMuted ? 0 : volume * (audioConfig?.volume ?? 1);
     } else {
       audio.removeAttribute('src');
@@ -170,9 +170,20 @@ export const Player: React.FC<PlayerProps> = ({
       } else if (activeClip.type === 'video') {
         const vid = videoElementsMap.current.get(activeClip.url);
         if (vid) {
-          // Respect trimStart when seeking
+          // Respect trimStart and video looping when seeking
           const trimStart = Number(activeClip.trimStart) || 0;
-          const targetVidTime = trimStart + clipLocalTime;
+          const segDuration = Math.max(
+            0.2,
+            typeof activeClip.trimEnd === 'number' && activeClip.trimEnd > trimStart
+              ? activeClip.trimEnd - trimStart
+              : (activeClip.sourceDuration || activeClip.duration || 5)
+          );
+
+          const localCycleTime = activeClip.loop
+            ? clipLocalTime % segDuration
+            : Math.min(clipLocalTime, segDuration);
+
+          const targetVidTime = trimStart + localCycleTime;
 
           if (Math.abs(vid.currentTime - targetVidTime) > 0.3) {
             vid.currentTime = targetVidTime;
@@ -331,6 +342,29 @@ export const Player: React.FC<PlayerProps> = ({
     ctx.drawImage(media, drawX, drawY, drawW, drawH);
   };
 
+  // Helper to calculate target audio playback time with trimming and looping
+  const getAudioTargetTime = useCallback(
+    (timelineTime: number): number | null => {
+      if (!audioConfig?.filename || !audioMediaItem) return null;
+      const audioTrimStart = Math.max(0, audioConfig.trimStart || 0);
+      const sourceDur = audioMediaItem.duration || audioConfig.sourceDuration || 60;
+      const audioTrimEnd = (audioConfig.trimEnd !== undefined && audioConfig.trimEnd > audioTrimStart)
+        ? audioConfig.trimEnd
+        : sourceDur;
+      const activeDur = Math.max(0.1, audioTrimEnd - audioTrimStart);
+
+      if (audioConfig.loop) {
+        return audioTrimStart + (timelineTime % activeDur);
+      } else {
+        if (timelineTime < activeDur) {
+          return audioTrimStart + timelineTime;
+        }
+        return null;
+      }
+    },
+    [audioConfig, audioMediaItem]
+  );
+
   // Playback Loop
   const tick = useCallback(
     (timestamp: number) => {
@@ -348,12 +382,31 @@ export const Player: React.FC<PlayerProps> = ({
           if (audioElementRef.current) audioElementRef.current.pause();
           return 0;
         }
+
+        // Continuously synchronize audio
+        if (audioElementRef.current && audioMediaItem) {
+          const audio = audioElementRef.current;
+          const target = getAudioTargetTime(next);
+          if (target !== null) {
+            if (Math.abs(audio.currentTime - target) > 0.35) {
+              audio.currentTime = target;
+            }
+            if (audio.paused) {
+              audio.play().catch(() => {});
+            }
+          } else {
+            if (!audio.paused) {
+              audio.pause();
+            }
+          }
+        }
+
         return next;
       });
 
       animationFrameId.current = requestAnimationFrame(tick);
     },
-    [totalDuration]
+    [totalDuration, audioMediaItem, getAudioTargetTime]
   );
 
   useEffect(() => {
@@ -363,8 +416,13 @@ export const Player: React.FC<PlayerProps> = ({
 
       if (audioElementRef.current && audioMediaItem) {
         const audio = audioElementRef.current;
-        audio.currentTime = currentTime % (audioMediaItem.duration || 60);
-        audio.play().catch(() => {});
+        const target = getAudioTargetTime(currentTime);
+        if (target !== null) {
+          audio.currentTime = target;
+          audio.play().catch(() => {});
+        } else {
+          audio.pause();
+        }
       }
     } else {
       if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current);
@@ -378,7 +436,7 @@ export const Player: React.FC<PlayerProps> = ({
     return () => {
       if (animationFrameId.current) cancelAnimationFrame(animationFrameId.current);
     };
-  }, [isPlaying, tick, totalDuration, audioMediaItem]);
+  }, [isPlaying, tick, totalDuration, audioMediaItem, getAudioTargetTime, currentTime]);
 
   // Re-render frame whenever currentTime, clips, or resolution change
   useEffect(() => {
@@ -394,7 +452,10 @@ export const Player: React.FC<PlayerProps> = ({
     const clamped = Math.max(0, Math.min(totalDuration, time));
     setCurrentTime(clamped);
     if (audioElementRef.current && audioMediaItem) {
-      audioElementRef.current.currentTime = clamped % (audioMediaItem.duration || 60);
+      const target = getAudioTargetTime(clamped);
+      if (target !== null) {
+        audioElementRef.current.currentTime = target;
+      }
     }
   };
 
@@ -402,7 +463,8 @@ export const Player: React.FC<PlayerProps> = ({
     setIsPlaying(false);
     setCurrentTime(0);
     if (audioElementRef.current) {
-      audioElementRef.current.currentTime = 0;
+      const audioTrimStart = Math.max(0, audioConfig?.trimStart || 0);
+      audioElementRef.current.currentTime = audioTrimStart;
       audioElementRef.current.pause();
     }
   };

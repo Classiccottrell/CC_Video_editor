@@ -73,12 +73,16 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         trimStart: c.trimStart,
         trimEnd: c.trimEnd,
         sourceDuration: c.sourceDuration,
+        loop: Boolean(c.loop),
       })),
       audioTrack: audioConfig?.filename
         ? {
             filename: audioConfig.filename,
             volume: audioConfig.muted ? 0 : audioConfig.volume,
-            loop: audioConfig.loop,
+            loop: Boolean(audioConfig.loop),
+            trimStart: audioConfig.trimStart,
+            trimEnd: audioConfig.trimEnd,
+            sourceDuration: audioConfig.sourceDuration,
           }
         : null,
       textOverlays: (textOverlays || []).map((t) => ({
