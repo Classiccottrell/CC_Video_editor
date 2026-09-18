@@ -389,7 +389,12 @@ app.use("/api/uploads", express.static(UPLOAD_DIR));
 
 // Start server with Vite middleware or static dist
 async function startServer() {
-  if (process.env.NODE_ENV !== "production") {
+  const isProduction =
+    process.env.NODE_ENV === "production" ||
+    process.argv[1]?.endsWith("dist/server.cjs") ||
+    process.argv[1]?.endsWith("server.cjs");
+
+  if (!isProduction) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
