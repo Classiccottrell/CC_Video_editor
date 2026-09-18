@@ -1,6 +1,6 @@
 {
   "name": "Video Editor",
-  "description": "A modern dark-mode video editing web application with trimming handles, customizable text overlays, image duration controls, audio looping, and FFmpeg/MoviePy export.",
+  "description": "A refined editorial video editing web application with trimming handles, customizable text overlays, audio looping, real-time export progress and logging.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

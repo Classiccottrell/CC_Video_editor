@@ -70,3 +70,19 @@ export interface RenderResult {
   fileSizeMb: number;
   duration: number;
 }
+
+export type ExportStage =
+  | 'initializing'
+  | 'analyzing'
+  | 'encoding'
+  | 'finalizing'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface ExportLogEntry {
+  timestamp: string;
+  level: 'info' | 'progress' | 'warn' | 'error';
+  stage: 'init' | 'filter' | 'encode' | 'finalize' | 'done' | 'error';
+  message: string;
+}

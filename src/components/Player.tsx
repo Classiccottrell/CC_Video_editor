@@ -120,13 +120,13 @@ export const Player: React.FC<PlayerProps> = ({
       ctx.fillRect(0, 0, width, height);
 
       if (clips.length === 0) {
-        ctx.fillStyle = '#475569';
-        ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
+        ctx.fillStyle = '#77726a';
+        ctx.font = '500 22px "Red Hat Display", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('Timeline is empty', width / 2, height / 2 - 16);
-        ctx.font = '400 16px "Plus Jakarta Sans", sans-serif';
-        ctx.fillStyle = '#334155';
+        ctx.font = '400 15px "Red Hat Display", sans-serif';
+        ctx.fillStyle = '#524e47';
         ctx.fillText('Add clips from the Media Pool to preview', width / 2, height / 2 + 18);
         return;
       }
@@ -507,27 +507,27 @@ export const Player: React.FC<PlayerProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col bg-neutral-950/80 items-center justify-center p-4 min-h-0 overflow-hidden">
+    <div className="flex-1 flex flex-col bg-background items-center justify-center p-4 min-h-0 overflow-hidden">
       {/* Top Bar with Aspect Ratio Switcher */}
       <div className="w-full max-w-4xl flex items-center justify-between mb-3 px-2">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-neutral-400 uppercase tracking-wider">
+          <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
             Preview Monitor
           </span>
-          <span className="text-[11px] bg-neutral-800 text-neutral-300 px-2 py-0.5 rounded font-mono">
+          <span className="text-[11px] bg-muted text-muted-foreground px-2 py-0.5 rounded font-mono">
             {clips.length} clip{clips.length === 1 ? '' : 's'}
           </span>
         </div>
 
         {/* Aspect Ratio Buttons */}
-        <div className="flex items-center gap-1 bg-neutral-900 border border-neutral-800 p-0.5 rounded-lg">
+        <div className="flex items-center gap-1 bg-card border border-border p-0.5 rounded-lg shadow-xs">
           <button
             onClick={() => onAspectRatioChange('16:9')}
             title="16:9 Widescreen (YouTube, Desktop)"
             className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
               aspectRatio === '16:9'
-                ? 'bg-neutral-800 text-white font-medium shadow-sm'
-                : 'text-neutral-400 hover:text-neutral-200'
+                ? 'bg-secondary text-foreground font-semibold shadow-xs'
+                : 'text-muted-foreground hover:text-foreground hover:bg-secondary/40'
             }`}
           >
             <Monitor className="w-3.5 h-3.5" />
@@ -538,8 +538,8 @@ export const Player: React.FC<PlayerProps> = ({
             title="9:16 Vertical (TikTok, Reels, Shorts)"
             className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
               aspectRatio === '9:16'
-                ? 'bg-neutral-800 text-white font-medium shadow-sm'
-                : 'text-neutral-400 hover:text-neutral-200'
+                ? 'bg-secondary text-foreground font-semibold shadow-xs'
+                : 'text-muted-foreground hover:text-foreground hover:bg-secondary/40'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
@@ -550,8 +550,8 @@ export const Player: React.FC<PlayerProps> = ({
             title="1:1 Square (Instagram)"
             className={`px-2.5 py-1 rounded text-xs flex items-center gap-1.5 transition-colors ${
               aspectRatio === '1:1'
-                ? 'bg-neutral-800 text-white font-medium shadow-sm'
-                : 'text-neutral-400 hover:text-neutral-200'
+                ? 'bg-secondary text-foreground font-semibold shadow-xs'
+                : 'text-muted-foreground hover:text-foreground hover:bg-secondary/40'
             }`}
           >
             <Square className="w-3.5 h-3.5" />
@@ -560,10 +560,10 @@ export const Player: React.FC<PlayerProps> = ({
         </div>
       </div>
 
-      {/* Video Canvas Container */}
+      {/* Video Canvas Container - framed in bg-card border border-border rounded-xl while keeping canvas near-black */}
       <div
         ref={containerRef}
-        className={`relative bg-black rounded-xl border border-neutral-800 shadow-2xl overflow-hidden flex items-center justify-center transition-all ${
+        className={`relative bg-card rounded-xl border border-border p-1.5 shadow-md flex items-center justify-center transition-all ${
           aspectRatio === '9:16'
             ? 'h-[440px] max-h-[50vh] aspect-[9/16]'
             : aspectRatio === '1:1'
@@ -571,19 +571,21 @@ export const Player: React.FC<PlayerProps> = ({
             : 'w-full max-w-4xl aspect-[16/9] max-h-[52vh]'
         }`}
       >
-        <canvas ref={canvasRef} className="w-full h-full object-contain" />
+        <div className="relative w-full h-full bg-[#0c0d0e] rounded-lg overflow-hidden flex items-center justify-center">
+          <canvas ref={canvasRef} className="w-full h-full object-contain" />
 
-        {/* Audio Track Indicator Pill */}
-        {audioMediaItem && (
-          <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md border border-neutral-700/60 px-2.5 py-1 rounded-full flex items-center gap-1.5 text-xs text-emerald-300">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="truncate max-w-[140px]">{audioMediaItem.originalName}</span>
-          </div>
-        )}
+          {/* Audio Track Indicator Pill */}
+          {audioMediaItem && (
+            <div className="absolute top-3 left-3 bg-card/90 backdrop-blur-md border border-border px-2.5 py-1 rounded-full flex items-center gap-1.5 text-xs text-foreground shadow-xs">
+              <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+              <span className="truncate max-w-[140px] font-medium">{audioMediaItem.originalName}</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Player Controls */}
-      <div className="w-full max-w-4xl mt-3 bg-neutral-900/90 border border-neutral-800 rounded-xl p-3 shadow-lg flex flex-col gap-2">
+      <div className="w-full max-w-4xl mt-3 bg-card border border-border rounded-xl p-3 shadow-xs flex flex-col gap-2">
         {/* Scrubber */}
         <div className="flex items-center gap-3">
           <input
@@ -593,7 +595,7 @@ export const Player: React.FC<PlayerProps> = ({
             step={0.05}
             value={currentTime}
             onChange={(e) => handleSeek(parseFloat(e.target.value))}
-            className="w-full h-1.5 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-indigo-500 hover:accent-indigo-400"
+            className="w-full h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-primary hover:opacity-90"
           />
         </div>
 
@@ -603,7 +605,7 @@ export const Player: React.FC<PlayerProps> = ({
             <button
               onClick={handleReset}
               title="Reset to start"
-              className="p-1.5 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-neutral-200 transition-colors"
+              className="p-1.5 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
@@ -613,30 +615,30 @@ export const Player: React.FC<PlayerProps> = ({
               onClick={handlePlayPause}
               disabled={totalDuration <= 0}
               title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
-              className="p-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-medium shadow-md transition-all flex items-center justify-center"
+              className="p-2 rounded-lg bg-primary hover:bg-primary/90 disabled:opacity-40 text-primary-foreground font-medium shadow-xs transition-all flex items-center justify-center"
             >
               {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
             </button>
 
-            <div className="font-mono text-xs text-neutral-300 flex items-center gap-1">
-              <span className="text-white font-medium">{formatTime(currentTime)}</span>
-              <span className="text-neutral-500">/</span>
-              <span className="text-neutral-400">{formatTime(totalDuration)}</span>
+            <div className="font-mono text-xs text-muted-foreground flex items-center gap-1">
+              <span className="text-foreground font-semibold">{formatTime(currentTime)}</span>
+              <span className="text-muted-foreground/60">/</span>
+              <span className="text-muted-foreground">{formatTime(totalDuration)}</span>
             </div>
           </div>
 
           {/* Volume and Fullscreen */}
           <div className="flex items-center gap-3">
             {audioMediaItem && (
-              <div className="flex items-center gap-1.5 text-neutral-400">
+              <div className="flex items-center gap-1.5 text-muted-foreground">
                 <button
                   onClick={() => setIsAudioMuted(!isAudioMuted)}
-                  className="p-1.5 hover:text-neutral-200 rounded"
+                  className="p-1.5 hover:text-primary rounded transition-colors"
                 >
                   {isAudioMuted ? (
-                    <VolumeX className="w-4 h-4 text-red-400" />
+                    <VolumeX className="w-4 h-4 text-destructive" />
                   ) : (
-                    <Volume2 className="w-4 h-4 text-emerald-400" />
+                    <Volume2 className="w-4 h-4 text-primary" />
                   )}
                 </button>
                 <input
@@ -649,7 +651,7 @@ export const Player: React.FC<PlayerProps> = ({
                     setVolume(parseFloat(e.target.value));
                     setIsAudioMuted(false);
                   }}
-                  className="w-16 h-1 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                  className="w-16 h-1 bg-muted rounded-lg appearance-none cursor-pointer accent-primary"
                 />
               </div>
             )}
@@ -657,7 +659,7 @@ export const Player: React.FC<PlayerProps> = ({
             <button
               onClick={toggleFullscreen}
               title="Toggle fullscreen"
-              className="p-1.5 rounded-lg hover:bg-neutral-800 text-neutral-400 hover:text-neutral-200 transition-colors"
+              className="p-1.5 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
             >
               {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>

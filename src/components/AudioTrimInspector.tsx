@@ -154,21 +154,21 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
   ];
 
   return (
-    <div className="bg-neutral-900 border border-emerald-500/30 rounded-xl p-4 shadow-2xl mb-3 animate-in fade-in slide-in-from-bottom-2 duration-150">
+    <div className="bg-card border border-border rounded-xl p-4 shadow-sm mb-3 animate-in fade-in slide-in-from-bottom-2 duration-150">
       {/* Header */}
-      <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
+      <div className="flex items-center justify-between pb-3 border-b border-border">
         <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
-            <Scissors className="w-4 h-4" />
+          <div className="w-7 h-7 rounded-lg bg-accent text-accent-foreground flex items-center justify-center">
+            <Scissors className="w-4 h-4 text-primary" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-white">Trim Audio Track:</span>
-              <span className="text-xs text-emerald-300 font-medium truncate max-w-[220px]">
+              <span className="text-xs font-semibold text-foreground">Trim Audio Track:</span>
+              <span className="text-xs text-primary font-medium truncate max-w-[220px]">
                 {audioMediaItem?.originalName || audioConfig.filename}
               </span>
             </div>
-            <span className="text-[11px] text-neutral-400">
+            <span className="text-[11px] text-muted-foreground">
               Select start and end points to use a specific portion of the background audio
             </span>
           </div>
@@ -179,8 +179,8 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
             onClick={togglePreview}
             className={`text-xs px-3 py-1 rounded-lg flex items-center gap-1.5 transition-colors border ${
               isPlayingPreview
-                ? 'bg-emerald-600 text-white border-emerald-500 font-medium'
-                : 'bg-neutral-800 hover:bg-neutral-700 text-emerald-400 border-neutral-700'
+                ? 'bg-primary text-primary-foreground border-primary font-medium shadow-xs'
+                : 'bg-secondary hover:bg-muted text-primary border-border'
             }`}
             title="Preview trimmed audio segment"
           >
@@ -199,7 +199,7 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
 
           <button
             onClick={handleReset}
-            className="text-xs text-neutral-400 hover:text-white bg-neutral-800 hover:bg-neutral-700 px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition-colors"
+            className="text-xs text-muted-foreground hover:text-foreground bg-secondary hover:bg-muted px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition-colors border border-border"
           >
             <RotateCcw className="w-3 h-3" />
             <span>Reset</span>
@@ -207,7 +207,7 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
 
           <button
             onClick={handleApply}
-            className="text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 px-3 py-1 rounded-lg flex items-center gap-1.5 transition-colors shadow-sm"
+            className="text-xs font-medium text-primary-foreground bg-primary hover:bg-primary/90 px-3 py-1 rounded-lg flex items-center gap-1.5 transition-colors shadow-xs"
           >
             <Check className="w-3.5 h-3.5" />
             <span>Apply Trim</span>
@@ -215,7 +215,7 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
 
           <button
             onClick={onClose}
-            className="text-neutral-400 hover:text-white p-1 rounded-lg hover:bg-neutral-800 ml-1"
+            className="text-muted-foreground hover:text-foreground p-1 rounded-lg hover:bg-secondary ml-1 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -224,13 +224,13 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
 
       {/* Visual Scrubber & Waveform Track */}
       <div className="py-4">
-        <div className="relative h-14 bg-neutral-950 rounded-lg border border-neutral-800 overflow-hidden flex items-center px-1">
+        <div className="relative h-14 bg-secondary/30 rounded-lg border border-border overflow-hidden flex items-center px-1">
           {/* Waveform graphic bars */}
           <div className="absolute inset-0 flex items-center justify-between px-3 gap-0.5 opacity-30 pointer-events-none">
             {waveformBars.map((h, i) => (
               <div
                 key={i}
-                className="w-1 bg-emerald-400 rounded-full"
+                className="w-1 bg-primary rounded-full"
                 style={{ height: `${h}%` }}
               />
             ))}
@@ -238,36 +238,36 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
 
           {/* Shaded out region: Left (before trimStart) */}
           <div
-            className="absolute top-0 bottom-0 left-0 bg-black/75 z-1 border-r border-red-500/50 flex items-center justify-center transition-all"
+            className="absolute top-0 bottom-0 left-0 bg-background/80 z-1 border-r border-destructive/50 flex items-center justify-center transition-all"
             style={{ width: `${startPercent}%` }}
           >
             {startPercent > 12 && (
-              <span className="text-[10px] text-neutral-500 font-mono select-none">
+              <span className="text-[10px] text-muted-foreground font-mono select-none">
                 Trimmed ({trimStart.toFixed(1)}s)
               </span>
             )}
           </div>
 
-          {/* Active green region (between trimStart and trimEnd) */}
+          {/* Active highlighted region (between trimStart and trimEnd) */}
           <div
-            className="absolute top-0 bottom-0 bg-emerald-500/15 border-y-2 border-emerald-500/50 z-2 transition-all flex items-center justify-center"
+            className="absolute top-0 bottom-0 bg-accent/60 border-y-2 border-primary z-2 transition-all flex items-center justify-center"
             style={{
               left: `${startPercent}%`,
               width: `${widthPercent}%`,
             }}
           >
-            <span className="text-[11px] font-mono font-semibold text-emerald-300 drop-shadow-md select-none">
+            <span className="text-[11px] font-mono font-semibold text-accent-foreground select-none">
               Active Track: {activeDuration.toFixed(1)}s
             </span>
           </div>
 
           {/* Shaded out region: Right (after trimEnd) */}
           <div
-            className="absolute top-0 bottom-0 right-0 bg-black/75 z-1 border-l border-red-500/50 flex items-center justify-center transition-all"
+            className="absolute top-0 bottom-0 right-0 bg-background/80 z-1 border-l border-destructive/50 flex items-center justify-center transition-all"
             style={{ width: `${100 - endPercent}%` }}
           >
             {100 - endPercent > 12 && (
-              <span className="text-[10px] text-neutral-500 font-mono select-none">
+              <span className="text-[10px] text-muted-foreground font-mono select-none">
                 Trimmed ({(maxDuration - trimEnd).toFixed(1)}s)
               </span>
             )}
@@ -275,25 +275,25 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
 
           {/* Start handle bar */}
           <div
-            className="absolute top-0 bottom-0 w-2.5 bg-emerald-500 rounded-sm z-10 cursor-ew-resize shadow-lg flex items-center justify-center transition-all"
+            className="absolute top-0 bottom-0 w-2.5 bg-primary rounded-xs z-10 cursor-ew-resize shadow-xs flex items-center justify-center transition-all"
             style={{ left: `calc(${startPercent}% - 5px)` }}
           >
-            <div className="w-0.5 h-6 bg-black/60 rounded-full" />
+            <div className="w-0.5 h-6 bg-primary-foreground rounded-full" />
           </div>
 
           {/* End handle bar */}
           <div
-            className="absolute top-0 bottom-0 w-2.5 bg-emerald-500 rounded-sm z-10 cursor-ew-resize shadow-lg flex items-center justify-center transition-all"
+            className="absolute top-0 bottom-0 w-2.5 bg-primary rounded-xs z-10 cursor-ew-resize shadow-xs flex items-center justify-center transition-all"
             style={{ left: `calc(${endPercent}% - 5px)` }}
           >
-            <div className="w-0.5 h-6 bg-black/60 rounded-full" />
+            <div className="w-0.5 h-6 bg-primary-foreground rounded-full" />
           </div>
         </div>
 
         {/* Dual Slider Controls */}
         <div className="mt-3 flex flex-col gap-2">
           <div className="flex items-center gap-3">
-            <span className="text-xs text-neutral-400 w-20 shrink-0 flex items-center gap-1">
+            <span className="text-xs text-muted-foreground w-20 shrink-0 flex items-center gap-1">
               <span>Start Cut:</span>
             </span>
             <input
@@ -303,7 +303,7 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
               step={0.1}
               value={trimStart}
               onChange={(e) => handleStartChange(parseFloat(e.target.value))}
-              className="flex-1 h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+              className="flex-1 h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-primary"
             />
             <div className="flex items-center gap-1 w-24">
               <input
@@ -313,14 +313,14 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
                 step={0.1}
                 value={trimStart}
                 onChange={(e) => handleStartChange(parseFloat(e.target.value) || 0)}
-                className="w-16 bg-neutral-950 border border-neutral-700 text-xs text-emerald-300 font-mono text-center rounded py-1 focus:border-emerald-500 focus:outline-none"
+                className="w-16 bg-card border border-border text-xs text-primary font-mono text-center rounded py-1 focus:border-primary focus:outline-none"
               />
-              <span className="text-[10px] text-neutral-400">sec</span>
+              <span className="text-[10px] text-muted-foreground">sec</span>
             </div>
           </div>
 
           <div className="flex items-center gap-3">
-            <span className="text-xs text-neutral-400 w-20 shrink-0 flex items-center gap-1">
+            <span className="text-xs text-muted-foreground w-20 shrink-0 flex items-center gap-1">
               <span>End Cut:</span>
             </span>
             <input
@@ -330,7 +330,7 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
               step={0.1}
               value={trimEnd}
               onChange={(e) => handleEndChange(parseFloat(e.target.value))}
-              className="flex-1 h-1.5 bg-neutral-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+              className="flex-1 h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-primary"
             />
             <div className="flex items-center gap-1 w-24">
               <input
@@ -340,34 +340,34 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
                 step={0.1}
                 value={trimEnd}
                 onChange={(e) => handleEndChange(parseFloat(e.target.value) || maxDuration)}
-                className="w-16 bg-neutral-950 border border-neutral-700 text-xs text-emerald-300 font-mono text-center rounded py-1 focus:border-emerald-500 focus:outline-none"
+                className="w-16 bg-card border border-border text-xs text-primary font-mono text-center rounded py-1 focus:border-primary focus:outline-none"
               />
-              <span className="text-[10px] text-neutral-400">sec</span>
+              <span className="text-[10px] text-muted-foreground">sec</span>
             </div>
           </div>
         </div>
       </div>
 
       {/* Quick Presets & Status Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-neutral-800 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-border text-xs">
         {/* Quick presets */}
         <div className="flex items-center gap-1.5">
-          <span className="text-[11px] text-neutral-500 mr-1">Presets:</span>
+          <span className="text-[11px] text-muted-foreground mr-1">Presets:</span>
           <button
             onClick={() => applyPreset(0, maxDuration)}
-            className="text-[11px] bg-neutral-800 hover:bg-neutral-700 text-neutral-300 px-2 py-0.5 rounded border border-neutral-700 transition-colors"
+            className="text-[11px] bg-card hover:bg-secondary text-muted-foreground hover:text-foreground px-2 py-0.5 rounded border border-border transition-colors"
           >
             Full Track
           </button>
           <button
             onClick={() => applyPreset(0, Math.min(10, maxDuration))}
-            className="text-[11px] bg-neutral-800 hover:bg-neutral-700 text-neutral-300 px-2 py-0.5 rounded border border-neutral-700 transition-colors"
+            className="text-[11px] bg-card hover:bg-secondary text-muted-foreground hover:text-foreground px-2 py-0.5 rounded border border-border transition-colors"
           >
             First 10s
           </button>
           <button
             onClick={() => applyPreset(0, Math.min(30, maxDuration))}
-            className="text-[11px] bg-neutral-800 hover:bg-neutral-700 text-neutral-300 px-2 py-0.5 rounded border border-neutral-700 transition-colors"
+            className="text-[11px] bg-card hover:bg-secondary text-muted-foreground hover:text-foreground px-2 py-0.5 rounded border border-border transition-colors"
           >
             First 30s
           </button>
@@ -377,7 +377,7 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
                 const mid = maxDuration / 2;
                 applyPreset(Math.max(0, mid - 7.5), Math.min(maxDuration, mid + 7.5));
               }}
-              className="text-[11px] bg-neutral-800 hover:bg-neutral-700 text-neutral-300 px-2 py-0.5 rounded border border-neutral-700 transition-colors"
+              className="text-[11px] bg-card hover:bg-secondary text-muted-foreground hover:text-foreground px-2 py-0.5 rounded border border-border transition-colors"
             >
               Middle 15s
             </button>
@@ -386,14 +386,14 @@ export const AudioTrimInspector: React.FC<AudioTrimInspectorProps> = ({
 
         {/* Readout stats */}
         <div className="flex items-center gap-3 font-mono text-[11px]">
-          <span className="text-neutral-400">
-            Source: <strong className="text-white">{maxDuration.toFixed(1)}s</strong>
+          <span className="text-muted-foreground">
+            Source: <strong className="text-foreground">{maxDuration.toFixed(1)}s</strong>
           </span>
-          <span className="text-emerald-400">
+          <span className="text-primary">
             Playable: <strong>{activeDuration.toFixed(1)}s</strong>
           </span>
           {trimmedOff > 0.05 && (
-            <span className="text-neutral-500">
+            <span className="text-muted-foreground">
               Cut out: <strong>{trimmedOff.toFixed(1)}s</strong>
             </span>
           )}

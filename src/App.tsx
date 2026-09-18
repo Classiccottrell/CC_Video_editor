@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Film,
   Sparkles,
@@ -6,6 +6,8 @@ import {
   Terminal,
   RotateCcw,
   CheckCircle2,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import { MediaItem, TimelineClip, AudioTrackConfig, TextOverlay } from './types';
 import { INITIAL_SAMPLE_MEDIA } from './sampleData';
@@ -17,6 +19,25 @@ import { CodeViewerModal } from './components/CodeViewerModal';
 import { TextOverlayModal } from './components/TextOverlayModal';
 
 export default function App() {
+  // Theme state: default to original refined light editorial theme ("bring it back")
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('theme_v2');
+      if (saved) return saved === 'dark';
+    }
+    return false; // Default to light mode
+  });
+
+  useEffect(() => {
+    if (isDarkMode) {
+      document.documentElement.classList.add('dark');
+      localStorage.setItem('theme_v2', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      localStorage.setItem('theme_v2', 'light');
+    }
+  }, [isDarkMode]);
+
   // Media Pool State
   const [mediaList, setMediaList] = useState<MediaItem[]>(() => INITIAL_SAMPLE_MEDIA);
   const [isUploading, setIsUploading] = useState(false);
@@ -357,17 +378,17 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-neutral-950 text-neutral-100 overflow-hidden font-sans select-none">
+    <div className="h-screen w-screen flex flex-col bg-background text-foreground overflow-hidden font-sans select-none">
       {/* Top Navbar */}
-      <header className="h-14 bg-neutral-900 border-b border-neutral-800 px-4 flex items-center justify-between shrink-0 z-10">
+      <header className="h-14 bg-card border-b border-border px-4 flex items-center justify-between shrink-0 z-10">
         <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center text-white font-bold shadow-md shadow-indigo-500/20">
+          <div className="w-8 h-8 rounded-lg bg-primary flex items-center justify-center text-primary-foreground font-bold shadow-sm">
             <Film className="w-4 h-4" />
           </div>
           <div>
-            <h1 className="text-sm font-bold tracking-tight text-white flex items-center gap-2">
+            <h1 className="text-base font-serif font-semibold tracking-tight text-foreground flex items-center gap-2.5">
               <span>Video Editor</span>
-              <span className="text-[10px] bg-indigo-950 text-indigo-300 border border-indigo-800/50 px-2 py-0.5 rounded-full font-mono">
+              <span className="text-[10px] bg-muted text-muted-foreground border border-border px-2.5 py-0.5 rounded-full font-sans font-medium">
                 Engine: FFmpeg / MoviePy
               </span>
             </h1>
@@ -377,17 +398,38 @@ export default function App() {
         {/* Right Actions */}
         <div className="flex items-center gap-2.5">
           <button
-            onClick={() => setIsCodeModalOpen(true)}
-            className="text-xs bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white px-3 py-1.5 rounded-lg border border-neutral-700 flex items-center gap-1.5 transition-colors"
+            type="button"
+            id="theme-toggle-btn"
+            onClick={() => setIsDarkMode(!isDarkMode)}
+            className="text-xs bg-secondary hover:bg-muted text-secondary-foreground p-2 sm:px-3 sm:py-1.5 rounded-lg border border-border flex items-center gap-1.5 transition-colors"
+            title={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label="Toggle theme"
           >
-            <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+            {isDarkMode ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden sm:inline">Light Mode</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-slate-700" />
+                <span className="hidden sm:inline">Dark Mode</span>
+              </>
+            )}
+          </button>
+
+          <button
+            onClick={() => setIsCodeModalOpen(true)}
+            className="text-xs bg-secondary hover:bg-muted text-secondary-foreground px-3 py-1.5 rounded-lg border border-border flex items-center gap-1.5 transition-colors"
+          >
+            <Terminal className="w-3.5 h-3.5 text-primary" />
             <span>Python Backend & Code</span>
           </button>
 
           <button
             id="btn-export-header"
             onClick={() => setIsExportModalOpen(true)}
-            className="text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded-lg shadow-lg shadow-indigo-600/30 flex items-center gap-2 transition-all active:scale-95"
+            className="text-xs font-semibold bg-primary hover:bg-primary/90 text-primary-foreground px-4 py-1.5 rounded-lg shadow-sm flex items-center gap-2 transition-all active:scale-95"
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>Export Video</span>
@@ -408,7 +450,7 @@ export default function App() {
           isUploading={isUploading}
         />
 
-        <main className="flex-1 flex flex-col min-w-0 bg-neutral-950">
+        <main className="flex-1 flex flex-col min-w-0 bg-background">
           <Player
             clips={timelineClips}
             audioConfig={audioConfig}

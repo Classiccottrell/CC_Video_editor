@@ -114,15 +114,26 @@ app.post("/api/upload", upload.single("file"), async (req, res) => {
   }
 });
 
-// Timeline Video Render Export with Long-Form (30m+) Support & Job Tracking
+// Timeline Video Render Export with Long-Form (30m+) Support & Progression Logging
+export interface ExportLogEntry {
+  timestamp: string;
+  level: "info" | "progress" | "warn" | "error";
+  stage: "init" | "filter" | "encode" | "finalize" | "done" | "error";
+  message: string;
+}
+
 interface ExportJob {
   id: string;
   status: "processing" | "completed" | "failed" | "cancelled";
+  stage: "initializing" | "analyzing" | "encoding" | "finalizing" | "completed" | "failed" | "cancelled";
   progress: number; // 0 - 100
   currentTime: number; // in seconds
   totalDuration: number; // in seconds
+  frame: number;
+  totalFrames: number;
   fps: number;
   speed: string; // e.g. "6.2x"
+  bitrate: string;
   etaSeconds: number;
   filename?: string;
   downloadUrl?: string;
@@ -131,9 +142,25 @@ interface ExportJob {
   process?: any;
   startedAt: number;
   updatedAt: number;
+  logs: ExportLogEntry[];
 }
 
 const exportJobs = new Map<string, ExportJob>();
+
+function addJobLog(
+  job: ExportJob,
+  level: "info" | "progress" | "warn" | "error",
+  stage: "init" | "filter" | "encode" | "finalize" | "done" | "error",
+  message: string
+) {
+  const now = new Date();
+  const timeStr = now.toTimeString().split(" ")[0] + "." + Math.floor(now.getMilliseconds() / 100);
+  const entry: ExportLogEntry = { timestamp: timeStr, level, stage, message };
+  job.logs.push(entry);
+  if (job.logs.length > 250) {
+    job.logs.shift();
+  }
+}
 
 // Cleanup older jobs periodically (older than 2 hours)
 setInterval(() => {
@@ -173,11 +200,46 @@ app.post("/api/export", async (req, res) => {
 
     // Total target duration: totality of the longest element (audio or video)
     const targetTotalDuration = Math.max(visualDuration, audioDuration, 0.1);
+    const totalFrames = Math.max(1, Math.round(targetTotalDuration * targetFps));
 
     console.log(
       `Starting long-form export ${exportId}: totalDuration=${targetTotalDuration.toFixed(1)}s (${(
         targetTotalDuration / 60
       ).toFixed(1)}m), ${clips.length} clips, ${textOverlays?.length || 0} overlays`
+    );
+
+    const job: ExportJob = {
+      id: exportId,
+      status: "processing",
+      stage: "analyzing",
+      progress: 0,
+      currentTime: 0,
+      totalDuration: targetTotalDuration,
+      frame: 0,
+      totalFrames,
+      fps: targetFps,
+      speed: "0x",
+      bitrate: "0 kbps",
+      etaSeconds: Math.round(targetTotalDuration / 3),
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      logs: [],
+    };
+    exportJobs.set(exportId, job);
+
+    addJobLog(
+      job,
+      "info",
+      "init",
+      `Export initialized: ${clips.length} clip(s), target duration ${targetTotalDuration.toFixed(1)}s (~${(
+        targetTotalDuration / 60
+      ).toFixed(1)} min), ~${totalFrames} frames.`
+    );
+    addJobLog(
+      job,
+      "info",
+      "init",
+      `Canvas target: ${targetWidth}x${targetHeight} @ ${targetFps} FPS (H.264 / AAC).`
     );
 
     // Prepare inputs and filter graph
@@ -194,7 +256,11 @@ app.post("/api/export", async (req, res) => {
         if (fs.existsSync(samplePath)) {
           filePath = samplePath;
         } else {
-          return res.status(404).json({ error: `Media asset not found: ${clip.filename}` });
+          job.status = "failed";
+          job.stage = "failed";
+          job.error = `Media asset not found: ${clip.filename}`;
+          addJobLog(job, "error", "filter", job.error);
+          return res.status(404).json({ error: job.error });
         }
       }
 
@@ -202,8 +268,9 @@ app.post("/api/export", async (req, res) => {
         const dur = Math.max(0.5, parseFloat(clip.duration || 5));
         ffmpegArgs.push("-loop", "1", "-t", String(dur), "-i", filePath);
         filterComplex.push(
-          `[${currentInputIdx}:v]scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
+          `[${currentInputIdx}:v]scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
         );
+        addJobLog(job, "info", "filter", `Configured image clip #${i + 1} (${clip.filename}): duration ${dur.toFixed(1)}s`);
         currentInputIdx++;
       } else {
         // Video clip trimming & looping support
@@ -219,36 +286,37 @@ app.post("/api/export", async (req, res) => {
         const isLooped = Boolean(clip.loop || targetDur > segDur + 0.05);
 
         if (isLooped) {
-          // For untrimmed clips, use demuxer -stream_loop to prevent FFmpeg from caching thousands of uncompressed frames in RAM
           if (trimStart <= 0.01 && !hasTrimEnd) {
+            // Stream loop at demuxer level - zero memory overhead
             ffmpegArgs.push("-stream_loop", "-1", "-i", filePath);
             filterComplex.push(
               `[${currentInputIdx}:v]trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,` +
-                `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
+                `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,` +
                 `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
             );
           } else {
-            // For trimmed clips, cap loop filter buffer to prevent OOM
-            const loopFrames = Math.max(1, Math.min(600, Math.round(segDur * targetFps)));
+            // Trimmed loop - conservative buffer size to avoid OOM
+            const loopFrames = Math.max(1, Math.min(240, Math.floor(segDur * targetFps)));
             ffmpegArgs.push("-i", filePath);
             filterComplex.push(
               `[${currentInputIdx}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},` +
                 `setpts=PTS-STARTPTS,fps=${targetFps},` +
                 `loop=loop=-1:size=${loopFrames}:start=0,` +
                 `trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,` +
-                `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
+                `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,` +
                 `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[v${i}]`
             );
           }
+          addJobLog(job, "info", "filter", `Configured looped video clip #${i + 1} (${clip.filename}): duration ${targetDur.toFixed(1)}s`);
         } else {
-          // Standard non-looped video
           ffmpegArgs.push("-i", filePath);
           filterComplex.push(
             `[${currentInputIdx}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},` +
               `setpts=PTS-STARTPTS,` +
-              `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
+              `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,` +
               `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
           );
+          addJobLog(job, "info", "filter", `Configured video clip #${i + 1} (${clip.filename}): ${trimStart.toFixed(1)}s -> ${trimEnd.toFixed(1)}s`);
         }
         currentInputIdx++;
       }
@@ -259,14 +327,15 @@ app.post("/api/export", async (req, res) => {
     let currentVStream = "[concatv]";
     filterComplex.push(`${vInputs}concat=n=${clips.length}:v=1:a=0${currentVStream}`);
 
-    // If visual clips are shorter than audio track, loop or extend visual stream to match targetTotalDuration
+    // If visual clips are shorter than audio track, freeze-extend last frame without memory bloat
     if (visualDuration < targetTotalDuration - 0.1 && clips.length > 0) {
       const extendVStream = "[extendedv]";
-      // Repeat the visual stream to cover full audio runtime
+      const padSec = targetTotalDuration - visualDuration;
       filterComplex.push(
-        `${currentVStream}loop=loop=-1:size=${Math.min(900, Math.round(visualDuration * targetFps))}:start=0,trim=duration=${targetTotalDuration.toFixed(3)},setpts=PTS-STARTPTS${extendVStream}`
+        `${currentVStream}tpad=stop_mode=clone:stop_duration=${padSec.toFixed(3)},trim=duration=${targetTotalDuration.toFixed(3)},setpts=PTS-STARTPTS${extendVStream}`
       );
       currentVStream = extendVStream;
+      addJobLog(job, "info", "filter", `Extended visual timeline to cover audio runtime (+${padSec.toFixed(1)}s).`);
     }
 
     // Text Overlays processing
@@ -278,7 +347,6 @@ app.post("/api/export", async (req, res) => {
         const nextVStream = `[txtv${tCounter}]`;
         tCounter++;
 
-        // Determine font file
         let fontFile = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf";
         if (overlay.fontFamily === "serif") {
           fontFile = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf";
@@ -288,7 +356,6 @@ app.post("/api/export", async (req, res) => {
           fontFile = "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf";
         }
 
-        // Determine coordinates
         let xExpr = "(w-text_w)/2";
         let yExpr = "(h-text_h)/2";
         if (overlay.position === "top") {
@@ -302,19 +369,16 @@ app.post("/api/export", async (req, res) => {
           yExpr = `(h*${(yPct / 100).toFixed(3)})-text_h/2`;
         }
 
-        // Timing enablement
         const startT = Math.max(0, parseFloat(overlay.startTime || 0));
         const endT = startT + Math.max(0.1, parseFloat(overlay.duration || 3));
         const enableExpr = `between(t\\,${startT.toFixed(2)}\\,${endT.toFixed(2)})`;
 
-        // Escape text special characters for FFmpeg filtergraph
         const cleanText = String(overlay.text)
           .replace(/\\/g, "\\\\")
           .replace(/'/g, "\\'")
           .replace(/:/g, "\\:")
           .replace(/%/g, "\\%");
 
-        // Color handling
         let fontColor = "white";
         if (overlay.color) {
           fontColor = overlay.color.startsWith("#")
@@ -334,6 +398,7 @@ app.post("/api/export", async (req, res) => {
         filterComplex.push(`${currentVStream}drawtext=${drawTextOpts}${nextVStream}`);
         currentVStream = nextVStream;
       }
+      addJobLog(job, "info", "filter", `Compiled ${tCounter} text overlay layer(s).`);
     }
 
     // Audio input handling
@@ -354,33 +419,32 @@ app.post("/api/export", async (req, res) => {
         const hasAudioTrimEnd = typeof audioTrack.trimEnd === "number" && audioTrack.trimEnd > audioTrimStart;
 
         if (audioTrack.loop) {
-          // Use demuxer-level stream looping for audio - avoids huge sample memory allocations
           ffmpegArgs.push("-stream_loop", "-1", "-i", audioPath);
           filterComplex.push(
             `[${audioInputIndex}:a]atrim=start=${audioTrimStart.toFixed(3)}:duration=${targetTotalDuration.toFixed(
               3
-            )},asetpts=PTS-STARTPTS,volume=${volume}[outa]`
+            )},asetpts=PTS-STARTPTS,volume=${volume},apad=whole_dur=${targetTotalDuration.toFixed(3)}[outa]`
           );
+          addJobLog(job, "info", "filter", `Configured looped audio track: ${audioTrack.filename}`);
         } else {
           ffmpegArgs.push("-i", audioPath);
           let atrimFilter = `atrim=start=${audioTrimStart.toFixed(3)}`;
           if (hasAudioTrimEnd) {
             atrimFilter += `:end=${audioTrack.trimEnd.toFixed(3)}`;
           }
-          atrimFilter += `,asetpts=PTS-STARTPTS,volume=${volume}`;
+          atrimFilter += `,asetpts=PTS-STARTPTS,volume=${volume},apad=whole_dur=${targetTotalDuration.toFixed(3)}`;
           filterComplex.push(`[${audioInputIndex}:a]${atrimFilter}[outa]`);
+          addJobLog(job, "info", "filter", `Configured audio track: ${audioTrack.filename}`);
         }
         hasAudio = true;
       }
     }
 
     if (!hasAudio) {
-      // Clean silent audio so the output container has standard audio stream
-      filterComplex.push("anullsrc=channel_layout=stereo:sample_rate=44100[outa]");
+      filterComplex.push(`anullsrc=channel_layout=stereo:sample_rate=44100:duration=${targetTotalDuration.toFixed(3)}[outa]`);
+      addJobLog(job, "info", "filter", "Configured standard silent stereo audio stream.");
     }
 
-    // High performance encoding for 30+ minute videos
-    // 'veryfast' or 'ultrafast' allows encoding 30-60 min videos in minutes without CPU stalling
     const preset = customPreset || (targetTotalDuration >= 600 ? "veryfast" : "fast");
 
     ffmpegArgs.push("-filter_complex", filterComplex.join(";"));
@@ -388,12 +452,13 @@ app.post("/api/export", async (req, res) => {
     ffmpegArgs.push("-map", "[outa]");
 
     ffmpegArgs.push(
-      "-progress", "pipe:1", // Emit machine-readable progress on stdout
+      "-progress", "pipe:1",
       "-c:v", "libx264",
       "-preset", preset,
       "-crf", "23",
       "-pix_fmt", "yuv420p",
       "-threads", "0",
+      "-max_muxing_queue_size", "2048",
       "-c:a", "aac",
       "-b:a", "192k",
       "-t", targetTotalDuration.toFixed(3),
@@ -404,29 +469,25 @@ app.post("/api/export", async (req, res) => {
     console.log(`FFmpeg spawn args for ${exportId}:`, ffmpegArgs.join(" "));
 
     const ffmpegProcess = spawn("ffmpeg", ffmpegArgs);
+    job.process = ffmpegProcess;
+    job.stage = "encoding";
+    addJobLog(
+      job,
+      "info",
+      "encode",
+      `Encoding engine started with PID ${ffmpegProcess.pid}. Multi-threaded H.264 preset '${preset}'.`
+    );
 
-    const job: ExportJob = {
-      id: exportId,
-      status: "processing",
-      progress: 0,
-      currentTime: 0,
-      totalDuration: targetTotalDuration,
-      fps: targetFps,
-      speed: "0x",
-      etaSeconds: Math.round(targetTotalDuration / 3),
-      process: ffmpegProcess,
-      startedAt: Date.now(),
-      updatedAt: Date.now(),
-    };
+    let stdoutRemainder = "";
+    let stderrRemainder = "";
+    let lastLogFrame = 0;
+    let lastLogTime = Date.now();
 
-    exportJobs.set(exportId, job);
-
-    let stderrBuffer = "";
-
-    // Parse real-time progress from stdout (-progress pipe:1)
     ffmpegProcess.stdout.on("data", (data: Buffer) => {
-      const text = data.toString();
-      const lines = text.split("\n");
+      stdoutRemainder += data.toString();
+      const lines = stdoutRemainder.split("\n");
+      stdoutRemainder = lines.pop() || "";
+
       for (const line of lines) {
         const parts = line.trim().split("=");
         if (parts.length === 2) {
@@ -439,6 +500,15 @@ app.post("/api/export", async (req, res) => {
               job.currentTime = Math.max(0, us / 1000000);
               job.progress = Math.min(99.5, Math.round((job.currentTime / targetTotalDuration) * 1000) / 10);
             }
+          } else if (key === "out_time_ms") {
+            const ms = parseInt(val, 10);
+            if (!isNaN(ms) && !job.currentTime) {
+              job.currentTime = Math.max(0, ms / 1000000);
+              job.progress = Math.min(99.5, Math.round((job.currentTime / targetTotalDuration) * 1000) / 10);
+            }
+          } else if (key === "frame") {
+            const f = parseInt(val, 10);
+            if (!isNaN(f)) job.frame = f;
           } else if (key === "fps") {
             const parsedFps = parseFloat(val);
             if (!isNaN(parsedFps)) job.fps = parsedFps;
@@ -449,16 +519,43 @@ app.post("/api/export", async (req, res) => {
               const remainingSec = Math.max(0, targetTotalDuration - job.currentTime);
               job.etaSeconds = Math.round(remainingSec / speedMultiplier);
             }
+          } else if (key === "bitrate") {
+            job.bitrate = val;
           }
         }
       }
+
       job.updatedAt = Date.now();
+
+      // Periodically log encoding heartbeat
+      const now = Date.now();
+      if (now - lastLogTime >= 3500 || (job.frame - lastLogFrame >= 120 && now - lastLogTime >= 2000)) {
+        lastLogTime = now;
+        lastLogFrame = job.frame;
+        const etaText = job.etaSeconds ? `${Math.floor(job.etaSeconds / 60)}m ${job.etaSeconds % 60}s` : "calculating";
+        addJobLog(
+          job,
+          "progress",
+          "encode",
+          `Frame ${job.frame}/${job.totalFrames} (${job.progress.toFixed(1)}%) • Speed: ${job.speed} • ${job.fps.toFixed(0)} FPS • ETA: ~${etaText}`
+        );
+      }
     });
 
     ffmpegProcess.stderr.on("data", (data: Buffer) => {
-      stderrBuffer += data.toString();
-      if (stderrBuffer.length > 50000) {
-        stderrBuffer = stderrBuffer.slice(-20000);
+      stderrRemainder += data.toString();
+      const lines = stderrRemainder.split("\n");
+      stderrRemainder = lines.pop() || "";
+
+      for (const line of lines) {
+        const text = line.trim();
+        if (!text) continue;
+        if (text.startsWith("frame=") || text.startsWith("size=")) continue;
+        if (text.includes("Error") || text.includes("Invalid") || text.includes("fail") || text.includes("cannot")) {
+          addJobLog(job, "error", "encode", text);
+        } else if (text.includes("warning") || text.includes("deprecated")) {
+          addJobLog(job, "warn", "encode", text);
+        }
       }
     });
 
@@ -470,28 +567,43 @@ app.post("/api/export", async (req, res) => {
         try {
           const stat = fs.statSync(outputPath);
           job.status = "completed";
+          job.stage = "completed";
           job.progress = 100;
           job.currentTime = targetTotalDuration;
+          job.frame = totalFrames;
           job.downloadUrl = `/exports/${outputFilename}`;
           job.filename = outputFilename;
           job.fileSizeMb = Math.round((stat.size / (1024 * 1024)) * 100) / 100;
+          addJobLog(job, "info", "finalize", "Faststart container headers attached.");
+          addJobLog(
+            job,
+            "info",
+            "done",
+            `Export successful! Total file size: ${job.fileSizeMb} MB (${formatJobDuration(targetTotalDuration)}).`
+          );
           console.log(`Export ${exportId} completed successfully! Size: ${job.fileSizeMb}MB`);
         } catch (e: any) {
           job.status = "failed";
+          job.stage = "failed";
           job.error = `Failed to stat output file: ${e.message}`;
+          addJobLog(job, "error", "error", job.error);
         }
       } else if (job.status !== "cancelled") {
         job.status = "failed";
-        job.error = `FFmpeg exited with code ${code}. Error: ${stderrBuffer.slice(-500)}`;
-        console.error(`Export ${exportId} failed with code ${code}:\n`, stderrBuffer.slice(-1000));
+        job.stage = "failed";
+        job.error = `FFmpeg exited with code ${code}. ${stderrRemainder.slice(-300)}`;
+        addJobLog(job, "error", "error", job.error);
+        console.error(`Export ${exportId} failed with code ${code}:\n`, stderrRemainder.slice(-1000));
       }
     });
 
     ffmpegProcess.on("error", (err) => {
       job.process = undefined;
       job.status = "failed";
+      job.stage = "failed";
       job.error = err.message;
       job.updatedAt = Date.now();
+      addJobLog(job, "error", "error", `Spawn error: ${err.message}`);
       console.error(`Export ${exportId} spawn error:`, err);
     });
 
@@ -500,6 +612,7 @@ app.post("/api/export", async (req, res) => {
       success: true,
       jobId: exportId,
       status: "processing",
+      stage: "analyzing",
       totalDuration: targetTotalDuration,
       message: "Export rendering started in background",
     });
@@ -508,6 +621,15 @@ app.post("/api/export", async (req, res) => {
     res.status(500).json({ error: err.message || "Export initialization failed" });
   }
 });
+
+function formatJobDuration(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m ${secs}s`;
+  return `${mins}m ${secs}s`;
+}
 
 // Real-time Export Job Status Polling
 app.get("/api/export/status/:jobId", (req, res) => {
@@ -519,16 +641,21 @@ app.get("/api/export/status/:jobId", (req, res) => {
   res.json({
     jobId: job.id,
     status: job.status,
+    stage: job.stage,
     progress: job.progress,
     currentTime: job.currentTime,
     totalDuration: job.totalDuration,
+    frame: job.frame,
+    totalFrames: job.totalFrames,
     fps: job.fps,
     speed: job.speed,
+    bitrate: job.bitrate,
     etaSeconds: job.etaSeconds,
     filename: job.filename,
     downloadUrl: job.downloadUrl,
     fileSizeMb: job.fileSizeMb,
     error: job.error,
+    logs: job.logs,
   });
 });
 

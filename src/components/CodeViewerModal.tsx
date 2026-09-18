@@ -247,14 +247,14 @@ Visit: http://localhost:8000 in your browser!`;
         </div>
 
         {/* Code Content */}
-        <div className="flex-1 p-4 bg-neutral-950 overflow-auto font-mono text-xs text-neutral-300 leading-relaxed selection:bg-indigo-500/30">
+        <div className="flex-1 p-4 bg-neutral-950 overflow-auto font-mono text-xs text-neutral-300 leading-relaxed selection:bg-emerald-500/30">
           <pre className="whitespace-pre-wrap">{getFileContent()}</pre>
         </div>
 
         {/* Footer info */}
         <div className="px-6 py-3 border-t border-neutral-800 bg-neutral-900/90 flex items-center justify-between text-xs text-neutral-400">
           <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-indigo-400" />
+            <BookOpen className="w-4 h-4 text-emerald-400" />
             <span>
               Files are saved in your project repository ready to run locally with Python.
             </span>
