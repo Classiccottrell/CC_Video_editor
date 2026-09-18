@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Film,
   Music,
@@ -14,6 +14,8 @@ import {
   Type,
   Plus,
   Edit2,
+  Sliders,
+  Sparkles,
 } from 'lucide-react';
 import { TimelineClip, AudioTrackConfig, MediaItem, TextOverlay } from '../types';
 import { TrimInspector } from './TrimInspector';
@@ -65,13 +67,40 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [trimmingClipId, setTrimmingClipId] = useState<string | null>(null);
   const [isAudioTrimming, setIsAudioTrimming] = useState<boolean>(false);
 
+  // Drag handle resizing & looping state
+  const [resizingClipId, setResizingClipId] = useState<string | null>(null);
+  const [resizingDuration, setResizingDuration] = useState<number | null>(null);
+  const resizeStateRef = useRef<{
+    clipId: string;
+    startX: number;
+    startDuration: number;
+    segDuration: number;
+    clipType: 'image' | 'video';
+  } | null>(null);
+
   const totalDuration = clips.reduce((sum, c) => sum + (Number(c.duration) || 5), 0);
   const audioTracks = mediaPool.filter((m) => m.type === 'audio');
   const activeAudioMedia = mediaPool.find((m) => m.id === audioConfig?.mediaId) || null;
 
   const trimmingClip = clips.find((c) => c.timelineId === trimmingClipId) || null;
 
+  // Audio track duration calculations
+  const rawAudioDuration = activeAudioMedia?.duration || audioConfig?.sourceDuration || 0;
+  const audioTrimStart = Math.max(0, audioConfig?.trimStart || 0);
+  const audioTrimEnd =
+    typeof audioConfig?.trimEnd === 'number' && audioConfig.trimEnd > audioTrimStart
+      ? audioConfig.trimEnd
+      : rawAudioDuration;
+  const audioEffectiveDuration = Math.max(0.1, audioTrimEnd - audioTrimStart);
+  const isAudioTrimmed =
+    audioTrimStart > 0 || (rawAudioDuration > 0 && audioTrimEnd < rawAudioDuration - 0.2);
+
+  // Drag & drop handlers for clips
   const handleDragStart = (e: React.DragEvent, index: number) => {
+    if (resizingClipId !== null) {
+      e.preventDefault();
+      return;
+    }
     setDraggedIndex(index);
     e.dataTransfer.setData('text/plain', String(index));
     e.dataTransfer.effectAllowed = 'move';
@@ -147,35 +176,128 @@ export const Timeline: React.FC<TimelineProps> = ({
     setDraggedIndex(null);
   };
 
+  // Interactive edge handle drag to resize & loop clip
+  const handleStartResize = (e: React.PointerEvent, clip: TimelineClip) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const trimStart = Number(clip.trimStart) || 0;
+    const hasTrimEnd = typeof clip.trimEnd === 'number' && clip.trimEnd > trimStart;
+    const segDuration = hasTrimEnd
+      ? Math.max(0.2, clip.trimEnd! - trimStart)
+      : (clip.sourceDuration || clip.duration || 5);
+
+    const startDuration = Number(clip.duration) || 5;
+
+    resizeStateRef.current = {
+      clipId: clip.timelineId,
+      startX: e.clientX,
+      startDuration,
+      segDuration,
+      clipType: clip.type,
+    };
+
+    setResizingClipId(clip.timelineId);
+    setResizingDuration(startDuration);
+
+    const handlePointerMove = (moveEvt: PointerEvent) => {
+      if (!resizeStateRef.current) return;
+      const { startX, startDuration, segDuration, clipType } = resizeStateRef.current;
+      const dx = moveEvt.clientX - startX;
+      // 18 pixels = 1 second for smooth, responsive drag
+      const newDur = Math.max(0.5, Math.min(60, startDuration + dx / 18));
+      setResizingDuration(parseFloat(newDur.toFixed(1)));
+    };
+
+    const handlePointerUp = (upEvt: PointerEvent) => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+
+      if (resizeStateRef.current) {
+        const { clipId, startX, startDuration, segDuration, clipType } = resizeStateRef.current;
+        const dx = upEvt.clientX - startX;
+        const finalDur = Math.max(0.5, Math.min(60, startDuration + dx / 18));
+        const finalDurRounded = parseFloat(finalDur.toFixed(1));
+
+        if (clipType === 'video') {
+          if (finalDurRounded > segDuration + 0.1) {
+            // Dragged beyond segment length: automatically loop and repeat!
+            if (onUpdateClipLoop) {
+              onUpdateClipLoop(clipId, true, finalDurRounded);
+            }
+          } else {
+            // Within or below segment duration
+            if (clip.loop && onUpdateClipLoop) {
+              onUpdateClipLoop(clipId, false, finalDurRounded);
+            } else {
+              onUpdateClipDuration(clipId, finalDurRounded);
+            }
+          }
+        } else {
+          // Image clip duration update
+          onUpdateClipDuration(clipId, finalDurRounded);
+        }
+      }
+
+      resizeStateRef.current = null;
+      setResizingClipId(null);
+      setResizingDuration(null);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+  };
+
+  // Helper to render procedural audio waveform bars
+  const renderWaveformBars = (name: string, count: number = 60) => {
+    let hash = 0;
+    for (let i = 0; i < name.length; i++) {
+      hash = (hash << 5) - hash + name.charCodeAt(i);
+      hash |= 0;
+    }
+    const bars: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const p = Math.abs(Math.sin((hash + i * 7) * 0.22)) * 0.7 + 0.3;
+      const beat = Math.abs(Math.cos(i * 0.5)) * 0.4 + 0.6;
+      bars.push(Math.max(16, Math.min(100, Math.round(p * beat * 100))));
+    }
+    return bars;
+  };
+
   return (
     <div
       id="timeline-section"
-      className="h-80 bg-neutral-900 border-t border-neutral-800 flex flex-col shrink-0 select-none"
+      className="h-[410px] min-h-[360px] bg-neutral-900 border-t border-neutral-800 flex flex-col shrink-0 select-none"
     >
-      {/* Timeline Controls Header */}
-      <div className="h-10 px-4 border-b border-neutral-800 flex items-center justify-between">
+      {/* 1. Master Timeline Header & Controls */}
+      <div className="h-10 px-4 border-b border-neutral-800 flex items-center justify-between shrink-0 bg-neutral-900/90">
         <div className="flex items-center gap-3">
           <span className="text-xs font-semibold text-neutral-200 uppercase tracking-wider flex items-center gap-2">
-            <span>Timeline</span>
-            <span className="text-[11px] bg-neutral-800 text-indigo-400 font-mono px-2 py-0.5 rounded">
-              {totalDuration.toFixed(1)}s total
+            <span>Editor Timeline</span>
+            <span className="text-[11px] bg-neutral-800 text-indigo-400 font-mono px-2 py-0.5 rounded border border-neutral-700/60">
+              {totalDuration.toFixed(1)}s visual runtime
             </span>
+            {activeAudioMedia && (
+              <span className="text-[11px] bg-emerald-950/80 text-emerald-300 font-mono px-2 py-0.5 rounded border border-emerald-800/80">
+                {audioEffectiveDuration.toFixed(1)}s audio
+              </span>
+            )}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             onClick={onAddTextOverlay}
-            className="text-xs text-indigo-300 hover:text-white bg-indigo-950/60 hover:bg-indigo-900 border border-indigo-800/60 px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition-colors"
+            className="text-xs text-sky-300 hover:text-white bg-sky-950/60 hover:bg-sky-900 border border-sky-800/60 px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition-colors shadow-sm"
           >
-            <Type className="w-3.5 h-3.5" />
+            <Type className="w-3.5 h-3.5 text-sky-400" />
             <span>+ Add Text Overlay</span>
           </button>
 
           {clips.length > 0 && (
             <button
               onClick={onClearTimeline}
-              className="text-xs text-neutral-400 hover:text-red-400 hover:bg-neutral-800 px-2 py-1 rounded transition-colors"
+              className="text-xs text-neutral-400 hover:text-red-400 hover:bg-neutral-800 px-2.5 py-1 rounded transition-colors"
             >
               Clear Timeline
             </button>
@@ -183,7 +305,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         </div>
       </div>
 
-      {/* Tracks Container */}
+      {/* 2. Scrollable Multi-Track Lanes Container */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
         {/* If a video clip is currently being trimmed, show the dedicated TrimInspector! */}
         {trimmingClip && trimmingClip.type === 'video' && (
@@ -195,114 +317,188 @@ export const Timeline: React.FC<TimelineProps> = ({
           />
         )}
 
-        {/* 1. Visual Track (Images & Videos) */}
-        <div className="bg-neutral-950/70 border border-neutral-800 rounded-xl p-3">
+        {/* ======================================================== */}
+        {/* TRACK 1: VIDEO TRACK (V1)                                */}
+        {/* ======================================================== */}
+        <div className="bg-neutral-950/90 border border-indigo-900/40 hover:border-indigo-800/60 rounded-xl p-3 shadow-sm transition-colors">
+          {/* Track Header */}
           <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-2 text-xs font-medium text-neutral-300">
-              <Film className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Visual Track ({clips.length} clips)</span>
+            <div className="flex items-center gap-2.5">
+              <span className="text-[10px] font-bold bg-indigo-950 text-indigo-300 border border-indigo-700/80 px-1.5 py-0.5 rounded tracking-wide font-mono">
+                V1
+              </span>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-200">
+                <Film className="w-3.5 h-3.5 text-indigo-400" />
+                <span>VIDEO TRACK</span>
+              </div>
+              <span className="text-[11px] text-neutral-400 font-mono">
+                ({clips.length} clip{clips.length === 1 ? '' : 's'} • {totalDuration.toFixed(1)}s)
+              </span>
             </div>
-            <span className="text-[11px] text-neutral-500">
-              Drag cards to reorder • Click scissors to trim video clips
-            </span>
+
+            <div className="flex items-center gap-2 text-[11px] text-neutral-400">
+              <span className="hidden sm:inline text-neutral-400 bg-neutral-900 border border-neutral-800 px-2 py-0.5 rounded">
+                💡 Drag clip right edge handle to extend & loop video
+              </span>
+            </div>
           </div>
 
+          {/* Visual Clips Lane */}
           <div
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDropOnLane}
-            className={`flex items-center gap-2 min-h-[96px] overflow-x-auto pb-2 pt-1 px-1 rounded-lg transition-colors ${
+            className={`flex items-center gap-3 min-h-[110px] overflow-x-auto pb-2 pt-1 px-1 rounded-lg transition-colors ${
               isDropTargetActive
                 ? 'bg-indigo-950/30 border border-dashed border-indigo-500/60'
                 : 'border border-transparent'
             }`}
           >
             {clips.length === 0 ? (
-              <div className="flex-1 h-20 border-2 border-dashed border-neutral-800 rounded-lg flex items-center justify-center text-xs text-neutral-500 gap-2">
-                <span>Drag images or videos here from the Media Pool</span>
+              <div className="flex-1 h-24 border-2 border-dashed border-neutral-800 hover:border-indigo-800/80 rounded-lg flex flex-col items-center justify-center text-xs text-neutral-400 gap-1.5 transition-colors">
+                <Film className="w-5 h-5 text-neutral-600" />
+                <span>Drag videos or images here from the Media Pool to build your video</span>
               </div>
             ) : (
               clips.map((clip, index) => {
                 const isImage = clip.type === 'image';
                 const isDraggingThis = draggedIndex === index;
                 const isTrimmingThis = trimmingClipId === clip.timelineId;
+                const isActivelyResizing = resizingClipId === clip.timelineId;
+
+                const activeDuration =
+                  isActivelyResizing && resizingDuration !== null
+                    ? resizingDuration
+                    : Number(clip.duration) || 5;
+
+                const trimStart = Number(clip.trimStart) || 0;
+                const hasTrimEnd = typeof clip.trimEnd === 'number' && clip.trimEnd > trimStart;
+                const segDuration = hasTrimEnd
+                  ? Math.max(0.2, clip.trimEnd! - trimStart)
+                  : (clip.sourceDuration || clip.duration || 5);
+
                 const isTrimmed =
                   !isImage &&
                   ((clip.trimStart && clip.trimStart > 0) ||
                     (clip.trimEnd && clip.sourceDuration && clip.trimEnd < clip.sourceDuration));
 
+                // A clip is considered looped if loop is active and duration exceeds source segment
+                const isLooped =
+                  !isImage &&
+                  (Boolean(clip.loop) || (isActivelyResizing && activeDuration > segDuration + 0.1));
+
+                const repeatMultiplier = (activeDuration / segDuration).toFixed(1);
+                const repeatCount = Math.max(1, Math.floor(activeDuration / segDuration));
+
+                // Dynamic card width proportional to duration
+                const cardWidth = Math.max(200, Math.min(540, Math.round(activeDuration * 22)));
+
                 return (
                   <div
                     key={clip.timelineId}
-                    draggable
+                    draggable={!isActivelyResizing}
                     onDragStart={(e) => handleDragStart(e, index)}
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => handleDropOnClip(e, index)}
-                    className={`group relative flex flex-col w-52 h-26 bg-neutral-800/90 border rounded-lg overflow-hidden shrink-0 shadow-sm transition-all cursor-grab active:cursor-grabbing ${
-                      isTrimmingThis
+                    style={{ width: `${cardWidth}px` }}
+                    className={`group relative flex flex-col h-28 bg-neutral-850 border rounded-xl overflow-hidden shrink-0 shadow-md transition-all cursor-grab active:cursor-grabbing ${
+                      isActivelyResizing
+                        ? 'ring-2 ring-indigo-400 border-indigo-400 bg-neutral-800 shadow-indigo-500/20'
+                        : isTrimmingThis
                         ? 'ring-2 ring-indigo-500 border-indigo-500 bg-neutral-800'
                         : isDraggingThis
                         ? 'opacity-40 border-indigo-500'
-                        : 'border-neutral-700 hover:border-indigo-500/80 hover:shadow-indigo-500/10'
+                        : 'border-neutral-700/80 hover:border-indigo-500/80 hover:shadow-indigo-500/10'
                     }`}
                   >
-                    {/* Header */}
-                    <div className="h-6 px-2 bg-neutral-950/80 border-b border-neutral-700/60 flex items-center justify-between text-[11px]">
+                    {/* Floating Tooltip during live edge drag */}
+                    {isActivelyResizing && (
+                      <div className="absolute -top-7 right-1 bg-indigo-600 text-white text-[11px] font-mono font-semibold px-2 py-0.5 rounded shadow-lg flex items-center gap-1.5 z-30 pointer-events-none whitespace-nowrap animate-in fade-in">
+                        {isLooped ? (
+                          <Repeat className="w-3 h-3 text-indigo-200 animate-spin" />
+                        ) : (
+                          <Clock className="w-3 h-3 text-indigo-200" />
+                        )}
+                        <span>{activeDuration.toFixed(1)}s</span>
+                        {isLooped && (
+                          <span className="text-indigo-200 text-[10px]">
+                            ({repeatMultiplier}x loop)
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Clip Card Header */}
+                    <div className="h-6 px-2 bg-neutral-950/90 border-b border-neutral-700/60 flex items-center justify-between text-[11px]">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-mono text-neutral-500 font-bold">{index + 1}</span>
+                        <span className="font-mono text-neutral-400 font-bold text-[10px]">
+                          {index + 1}
+                        </span>
                         <span
                           className={`w-1.5 h-1.5 rounded-full ${
-                            isImage ? 'bg-blue-400' : 'bg-purple-400'
+                            isImage ? 'bg-sky-400' : 'bg-indigo-400'
                           }`}
                         />
-                        <span className="truncate text-neutral-200 font-medium max-w-[90px]">
+                        <span className="truncate text-neutral-200 font-medium max-w-[110px]">
                           {clip.originalName}
                         </span>
                       </div>
 
-                      {/* Controls */}
-                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                        {index > 0 && (
+                      {/* Header badges & controls */}
+                      <div className="flex items-center gap-1">
+                        {isLooped && (
+                          <span
+                            className="text-[9px] bg-indigo-900 text-indigo-200 px-1 py-0.2 rounded border border-indigo-700 flex items-center gap-0.5 font-mono font-medium"
+                            title={`Clip loops ${repeatMultiplier}x`}
+                          >
+                            <Repeat className="w-2.5 h-2.5 text-indigo-300" />
+                            <span>{repeatMultiplier}x</span>
+                          </span>
+                        )}
+
+                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                          {index > 0 && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onReorderClips(index, index - 1);
+                              }}
+                              title="Move left"
+                              className="p-0.5 hover:text-white text-neutral-400"
+                            >
+                              <ChevronLeft className="w-3 h-3" />
+                            </button>
+                          )}
+                          {index < clips.length - 1 && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onReorderClips(index, index + 1);
+                              }}
+                              title="Move right"
+                              className="p-0.5 hover:text-white text-neutral-400"
+                            >
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          )}
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              onReorderClips(index, index - 1);
+                              onRemoveClip(clip.timelineId);
                             }}
-                            title="Move left"
-                            className="p-0.5 hover:text-white text-neutral-400"
+                            title="Remove clip"
+                            className="p-0.5 hover:text-red-400 text-neutral-400"
                           >
-                            <ChevronLeft className="w-3 h-3" />
+                            <Trash2 className="w-3 h-3" />
                           </button>
-                        )}
-                        {index < clips.length - 1 && (
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onReorderClips(index, index + 1);
-                            }}
-                            title="Move right"
-                            className="p-0.5 hover:text-white text-neutral-400"
-                          >
-                            <ChevronRight className="w-3 h-3" />
-                          </button>
-                        )}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRemoveClip(clip.timelineId);
-                          }}
-                          title="Remove clip"
-                          className="p-0.5 hover:text-red-400 text-neutral-400"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                        </div>
                       </div>
                     </div>
 
-                    {/* Body */}
-                    <div className="flex-1 p-2 flex items-center justify-between gap-2">
+                    {/* Clip Card Body */}
+                    <div className="flex-1 p-2 flex items-center justify-between gap-2 min-w-0 pr-5">
                       {/* Thumbnail */}
-                      <div className="w-11 h-11 rounded bg-black shrink-0 overflow-hidden border border-neutral-700 relative">
+                      <div className="w-12 h-12 rounded bg-black shrink-0 overflow-hidden border border-neutral-700 relative">
                         {isImage ? (
                           <img
                             src={clip.url}
@@ -311,77 +507,30 @@ export const Timeline: React.FC<TimelineProps> = ({
                             referrerPolicy="no-referrer"
                           />
                         ) : (
-                          <div className="w-full h-full flex items-center justify-center text-purple-400">
+                          <div className="w-full h-full flex items-center justify-center text-indigo-400 bg-neutral-900">
                             <Film className="w-4 h-4" />
                           </div>
                         )}
                       </div>
 
-                      {/* Details & Trim Button */}
+                      {/* Details & Controls */}
                       <div className="flex-1 flex flex-col justify-center gap-1 min-w-0">
-                        {/* Duration or Trim status */}
-                        <div className="flex items-center gap-1.5">
+                        {/* Duration & status */}
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <Clock className="w-3 h-3 text-neutral-400 shrink-0" />
-                          {isImage ? (
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="number"
-                                min={0.5}
-                                max={30}
-                                step={0.5}
-                                value={clip.duration}
-                                onChange={(e) =>
-                                  onUpdateClipDuration(
-                                    clip.timelineId,
-                                    parseFloat(e.target.value) || 5
-                                  )
-                                }
-                                className="w-12 bg-neutral-900 border border-neutral-700 text-xs font-mono text-center rounded text-white py-0.5 focus:border-indigo-500 focus:outline-none"
-                              />
-                              <span className="text-[10px] text-neutral-400">sec</span>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {clip.loop ? (
-                                <div className="flex items-center gap-1" title="Adjust looped clip duration">
-                                  <input
-                                    type="number"
-                                    min={0.5}
-                                    max={60}
-                                    step={0.5}
-                                    value={clip.duration}
-                                    onChange={(e) =>
-                                      onUpdateClipDuration(
-                                        clip.timelineId,
-                                        Math.max(0.5, parseFloat(e.target.value) || 5)
-                                      )
-                                    }
-                                    className="w-12 bg-neutral-900 border border-indigo-500/60 text-xs font-mono text-center rounded text-indigo-300 py-0.5 focus:border-indigo-400 focus:outline-none"
-                                  />
-                                  <span className="text-[10px] text-indigo-400 font-mono">sec</span>
-                                </div>
-                              ) : (
-                                <span className="text-xs font-mono text-purple-300 font-semibold">
-                                  {clip.duration.toFixed(1)}s
-                                </span>
-                              )}
-                              {isTrimmed && (
-                                <span className="text-[10px] bg-indigo-950 text-indigo-300 px-1 py-0.2 rounded border border-indigo-800">
-                                  Trimmed
-                                </span>
-                              )}
-                              {clip.loop && (
-                                <span className="text-[10px] bg-indigo-900/60 text-indigo-200 px-1 py-0.2 rounded border border-indigo-700 flex items-center gap-0.5 font-medium">
-                                  <Repeat className="w-2.5 h-2.5 text-indigo-300" />
-                                  <span>Loop</span>
-                                </span>
-                              )}
-                            </div>
+                          <span className="text-xs font-mono text-white font-semibold">
+                            {activeDuration.toFixed(1)}s
+                          </span>
+
+                          {isTrimmed && (
+                            <span className="text-[9px] bg-neutral-800 text-neutral-300 px-1 py-0.2 rounded border border-neutral-700">
+                              Trimmed
+                            </span>
                           )}
                         </div>
 
-                        {/* Action buttons */}
-                        <div className="flex items-center gap-1">
+                        {/* Action Buttons */}
+                        <div className="flex items-center gap-1 flex-wrap">
                           {!isImage && (
                             <>
                               <button
@@ -391,7 +540,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                                   )
                                 }
                                 title="Trim video clip start and end"
-                                className={`text-[10px] px-2 py-0.5 rounded flex items-center gap-1 transition-colors ${
+                                className={`text-[10px] px-1.5 py-0.5 rounded flex items-center gap-1 transition-colors ${
                                   isTrimmingThis
                                     ? 'bg-indigo-600 text-white font-medium'
                                     : 'bg-neutral-900 border border-neutral-700 text-indigo-300 hover:text-white hover:bg-neutral-800'
@@ -404,12 +553,9 @@ export const Timeline: React.FC<TimelineProps> = ({
                               <button
                                 onClick={() => {
                                   const nextLoop = !clip.loop;
-                                  const segDur = (clip.trimEnd !== undefined && clip.trimStart !== undefined)
-                                    ? Math.max(0.2, clip.trimEnd - clip.trimStart)
-                                    : (clip.sourceDuration || clip.duration || 5);
                                   const newDur = nextLoop
-                                    ? Math.max(clip.duration, parseFloat((segDur * 2).toFixed(1)))
-                                    : segDur;
+                                    ? Math.max(clip.duration, parseFloat((segDuration * 2).toFixed(1)))
+                                    : segDuration;
                                   if (onUpdateClipLoop) {
                                     onUpdateClipLoop(clip.timelineId, nextLoop, newDur);
                                   }
@@ -450,6 +596,40 @@ export const Timeline: React.FC<TimelineProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {/* Loop Repetition Track Footer (shows repetition seams!) */}
+                    {isLooped && (
+                      <div className="h-4 bg-indigo-950/90 border-t border-indigo-800/60 px-2 flex items-center justify-between text-[9px] text-indigo-300 font-mono shrink-0">
+                        <div className="flex items-center gap-1">
+                          <Repeat className="w-2.5 h-2.5 text-indigo-400" />
+                          <span>Loops {repeatMultiplier}x</span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {Array.from({ length: Math.min(8, repeatCount) }).map((_, i) => (
+                            <span
+                              key={i}
+                              className="w-1.5 h-1.5 rounded-full bg-indigo-400"
+                              title={`Loop cycle ${i + 1}`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* ======================================================= */}
+                    {/* DRAG HANDLE TO EXTEND DURATION & REPEAT / LOOP VIDEO   */}
+                    {/* ======================================================= */}
+                    <div
+                      onPointerDown={(e) => handleStartResize(e, clip)}
+                      className="absolute top-0 right-0 w-4 h-full cursor-col-resize hover:bg-indigo-500/30 active:bg-indigo-500/50 flex items-center justify-center group/handle transition-colors z-20"
+                      title="Click and drag right to extend duration and loop this clip"
+                    >
+                      <div className="w-1.5 h-10 rounded-full bg-neutral-500/70 group-hover/handle:bg-indigo-400 group-hover/handle:w-2 transition-all flex flex-col items-center justify-center gap-0.5 shadow-sm">
+                        <div className="w-0.5 h-0.5 rounded-full bg-white/90" />
+                        <div className="w-0.5 h-0.5 rounded-full bg-white/90" />
+                        <div className="w-0.5 h-0.5 rounded-full bg-white/90" />
+                      </div>
+                    </div>
                   </div>
                 );
               })
@@ -457,59 +637,70 @@ export const Timeline: React.FC<TimelineProps> = ({
           </div>
         </div>
 
-        {/* 2. Text Overlays Track */}
-        <div className="bg-neutral-950/70 border border-neutral-800 rounded-xl p-3">
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-2 text-xs font-medium text-neutral-300">
-              <Type className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Text Overlays ({textOverlays.length})</span>
+        {/* ======================================================== */}
+        {/* TRACK 2: TEXT OVERLAYS TRACK (T1)                        */}
+        {/* ======================================================== */}
+        <div className="bg-neutral-950/70 border border-sky-950/60 rounded-xl p-2.5 shadow-sm">
+          <div className="flex items-center justify-between mb-1.5">
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-bold bg-sky-950 text-sky-300 border border-sky-800/80 px-1.5 py-0.5 rounded tracking-wide font-mono">
+                T1
+              </span>
+              <div className="flex items-center gap-1 text-xs font-semibold text-neutral-300">
+                <Type className="w-3.5 h-3.5 text-sky-400" />
+                <span>TEXT OVERLAYS</span>
+              </div>
+              <span className="text-[11px] text-neutral-400 font-mono">
+                ({textOverlays.length})
+              </span>
             </div>
             <button
               onClick={onAddTextOverlay}
-              className="text-[11px] text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
+              className="text-[11px] text-sky-400 hover:text-sky-300 flex items-center gap-1 font-medium"
             >
               <Plus className="w-3 h-3" />
               <span>Add Text</span>
             </button>
           </div>
 
-          <div className="flex items-center gap-2 min-h-[48px] overflow-x-auto pb-1">
+          <div className="flex items-center gap-2 min-h-[42px] overflow-x-auto pb-1">
             {textOverlays.length === 0 ? (
               <div
                 onClick={onAddTextOverlay}
-                className="flex-1 h-12 border border-dashed border-neutral-800 hover:border-neutral-700 rounded-lg flex items-center justify-center text-xs text-neutral-500 hover:text-neutral-400 cursor-pointer gap-2 transition-colors"
+                className="flex-1 h-10 border border-dashed border-neutral-800 hover:border-sky-800/60 rounded-lg flex items-center justify-center text-xs text-neutral-400 hover:text-sky-300 cursor-pointer gap-2 transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add text overlay (e.g. Title, Caption, Subtitles)</span>
+                <Plus className="w-3.5 h-3.5 text-neutral-400" />
+                <span>Add text overlay (e.g. Title, Caption, Subtitle)</span>
               </div>
             ) : (
               textOverlays.map((overlay) => (
                 <div
                   key={overlay.id}
                   onClick={() => onEditTextOverlay(overlay)}
-                  className="group flex items-center gap-2 bg-neutral-900 hover:bg-neutral-850 border border-neutral-700 hover:border-indigo-500 rounded-lg px-3 py-2 shrink-0 cursor-pointer transition-all shadow-sm"
+                  className="group flex items-center gap-2 bg-neutral-900 hover:bg-neutral-850 border border-neutral-700 hover:border-sky-500 rounded-lg px-3 py-1.5 shrink-0 cursor-pointer transition-all shadow-sm"
                 >
                   <div
-                    className="w-3 h-3 rounded-full shrink-0 border border-white/20"
+                    className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/20"
                     style={{ backgroundColor: overlay.color || '#ffffff' }}
                   />
                   <div className="flex flex-col">
-                    <span className="text-xs text-white font-medium truncate max-w-[140px]">
+                    <span className="text-xs text-white font-medium truncate max-w-[130px]">
                       "{overlay.text}"
                     </span>
                     <span className="text-[10px] text-neutral-400 font-mono">
-                      {overlay.startTime.toFixed(1)}s - {(overlay.startTime + overlay.duration).toFixed(1)}s ({overlay.position})
+                      {overlay.startTime.toFixed(1)}s -{' '}
+                      {(overlay.startTime + overlay.duration).toFixed(1)}s ({overlay.position})
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1 ml-2 opacity-60 group-hover:opacity-100 transition-opacity">
+                  <div className="flex items-center gap-1 ml-1 opacity-60 group-hover:opacity-100 transition-opacity">
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
                         onEditTextOverlay(overlay);
                       }}
                       title="Edit text"
-                      className="p-1 hover:text-indigo-300 text-neutral-400"
+                      className="p-1 hover:text-sky-300 text-neutral-400"
                     >
                       <Edit2 className="w-3 h-3" />
                     </button>
@@ -530,121 +721,242 @@ export const Timeline: React.FC<TimelineProps> = ({
           </div>
         </div>
 
-        {/* 3. Audio Track Lane */}
-        <div className="bg-neutral-950/70 border border-neutral-800 rounded-xl p-3">
+        {/* ======================================================== */}
+        {/* TRACK 3: AUDIO TRACK (A1)                                */}
+        {/* ======================================================== */}
+        <div className="bg-neutral-950/90 border border-emerald-900/40 hover:border-emerald-800/60 rounded-xl p-3 shadow-sm transition-colors">
           {/* If audio trimmer is open, display AudioTrimInspector */}
           {isAudioTrimming && audioConfig?.filename && (
-            <AudioTrimInspector
-              audioConfig={audioConfig}
-              audioMediaItem={activeAudioMedia}
-              onUpdateTrim={(start, end) => {
-                onUpdateAudioConfig({ trimStart: start, trimEnd: end });
-              }}
-              onClose={() => setIsAudioTrimming(false)}
-            />
+            <div className="mb-3">
+              <AudioTrimInspector
+                audioConfig={audioConfig}
+                audioMediaItem={activeAudioMedia}
+                onUpdateTrim={(start, end) => {
+                  onUpdateAudioConfig({ trimStart: start, trimEnd: end });
+                }}
+                onClose={() => setIsAudioTrimming(false)}
+              />
+            </div>
           )}
 
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-2 text-xs font-medium text-neutral-300">
-              <Music className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Audio Track (Background Music)</span>
-              {audioConfig?.filename && ((audioConfig.trimStart && audioConfig.trimStart > 0) || (audioConfig.trimEnd !== undefined && activeAudioMedia && audioConfig.trimEnd < activeAudioMedia.duration - 0.2)) && (
-                <span className="text-[10px] bg-emerald-950 text-emerald-300 border border-emerald-800 px-1.5 py-0.5 rounded font-mono">
-                  Trimmed: {((audioConfig.trimEnd ?? activeAudioMedia?.duration ?? 30) - (audioConfig.trimStart || 0)).toFixed(1)}s
+          {/* Audio Track Header */}
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="flex items-center gap-2.5">
+              <span className="text-[10px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-700/80 px-1.5 py-0.5 rounded tracking-wide font-mono">
+                A1
+              </span>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-200">
+                <Music className="w-3.5 h-3.5 text-emerald-400" />
+                <span>AUDIO TRACK</span>
+              </div>
+
+              {/* Exact Audio Length Badges */}
+              {activeAudioMedia ? (
+                <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                  <span className="text-emerald-300 font-medium">
+                    {activeAudioMedia.originalName}
+                  </span>
+                  <span className="bg-emerald-950 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded font-semibold">
+                    Length: {rawAudioDuration.toFixed(1)}s
+                  </span>
+                  {isAudioTrimmed && (
+                    <span className="bg-neutral-900 text-emerald-400 border border-neutral-700 px-1.5 py-0.5 rounded text-[10px]">
+                      Trimmed: {audioEffectiveDuration.toFixed(1)}s ({audioTrimStart.toFixed(1)}s -{' '}
+                      {audioTrimEnd.toFixed(1)}s)
+                    </span>
+                  )}
+                  {audioConfig?.loop ? (
+                    <span className="bg-emerald-900/60 text-emerald-200 border border-emerald-700 px-1.5 py-0.5 rounded text-[10px] flex items-center gap-0.5">
+                      <Repeat className="w-2.5 h-2.5 text-emerald-400" />
+                      <span>Loops to match video</span>
+                    </span>
+                  ) : audioEffectiveDuration < totalDuration ? (
+                    <span className="bg-amber-950/80 text-amber-300 border border-amber-800/80 px-1.5 py-0.5 rounded text-[10px]">
+                      Stops at {audioEffectiveDuration.toFixed(1)}s (Silent afterwards)
+                    </span>
+                  ) : null}
+                </div>
+              ) : (
+                <span className="text-[11px] text-neutral-400 italic">
+                  (No background audio loaded)
                 </span>
               )}
             </div>
-            {audioConfig?.filename && (
-              <button
-                onClick={() => {
-                  onSelectAudio('');
-                  setIsAudioTrimming(false);
-                }}
-                className="text-[11px] text-red-400 hover:underline"
-              >
-                Clear Audio
-              </button>
-            )}
-          </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 bg-neutral-900/80 border border-neutral-800 rounded-lg p-2.5">
-            {/* Audio selector */}
-            <div className="flex items-center gap-2 flex-1 min-w-[220px]">
-              <select
-                value={audioConfig?.mediaId || ''}
-                onChange={(e) => {
-                  onSelectAudio(e.target.value);
-                  setIsAudioTrimming(false);
-                }}
-                className="flex-1 bg-neutral-950 border border-neutral-700 text-xs text-neutral-200 rounded-lg px-3 py-1.5 focus:border-emerald-500 focus:outline-none"
-              >
-                <option value="">(No Background Audio - Silent / Original Audio)</option>
-                {audioTracks.map((track) => (
-                  <option key={track.id} value={track.id}>
-                    🎵 {track.originalName} ({track.duration ? `${track.duration.toFixed(0)}s` : 'Audio'})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Audio Controls if audio selected */}
-            {audioConfig?.filename && (
-              <div className="flex items-center gap-4 text-xs">
-                {/* Trim button */}
+            {/* Quick Action Controls on Header */}
+            <div className="flex items-center gap-2">
+              {activeAudioMedia && (
                 <button
                   onClick={() => setIsAudioTrimming(!isAudioTrimming)}
-                  className={`text-[11px] px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition-colors border ${
+                  className={`text-[11px] px-2 py-1 rounded-lg flex items-center gap-1 transition-colors border ${
                     isAudioTrimming
                       ? 'bg-emerald-600 text-white border-emerald-500 font-medium shadow-sm'
-                      : 'bg-neutral-950 text-neutral-300 border-neutral-700 hover:text-white hover:bg-neutral-800'
+                      : 'bg-neutral-900 text-emerald-300 border-neutral-700 hover:text-white hover:bg-neutral-800'
                   }`}
-                  title="Trim audio track start and end"
+                  title="Open dual-slider audio trimmer"
                 >
                   <Scissors className="w-3 h-3 text-emerald-400" />
-                  <span>Trim</span>
+                  <span>Trim Audio</span>
                 </button>
+              )}
 
-                {/* Loop toggle */}
-                <label className="flex items-center gap-1.5 cursor-pointer text-neutral-300 hover:text-white">
-                  <input
-                    type="checkbox"
-                    checked={audioConfig.loop}
-                    onChange={(e) => onUpdateAudioConfig({ loop: e.target.checked })}
-                    className="rounded border-neutral-700 bg-neutral-800 text-emerald-600 focus:ring-emerald-500"
-                  />
-                  <Repeat className="w-3 h-3 text-emerald-400" />
-                  <span>Loop track</span>
-                </label>
+              {audioConfig?.filename && (
+                <button
+                  onClick={() => {
+                    onSelectAudio('');
+                    setIsAudioTrimming(false);
+                  }}
+                  className="text-[11px] text-neutral-400 hover:text-red-400 px-2 py-1 rounded hover:bg-neutral-900 transition-colors"
+                >
+                  Clear Audio
+                </button>
+              )}
+            </div>
+          </div>
 
-                {/* Volume slider */}
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => onUpdateAudioConfig({ muted: !audioConfig.muted })}
-                    className="text-neutral-400 hover:text-white"
+          {/* VISUAL AUDIO TIMELINE STRIP */}
+          <div className="bg-neutral-900/90 border border-neutral-800 rounded-lg p-2.5 flex flex-col gap-2.5">
+            {activeAudioMedia && audioConfig ? (
+              <div className="space-y-2">
+                {/* Visual Audio Waveform Track Bar */}
+                <div className="relative w-full h-14 bg-neutral-950 rounded-lg border border-emerald-950/80 overflow-hidden flex items-center">
+                  {/* Waveform graphic */}
+                  <div className="absolute inset-0 flex items-center px-3 opacity-90">
+                    {renderWaveformBars(activeAudioMedia.originalName, 72).map((h, i) => (
+                      <div
+                        key={i}
+                        className="flex-1 mx-[1px] bg-emerald-500/70 hover:bg-emerald-400 rounded-sm transition-all"
+                        style={{ height: `${h}%` }}
+                      />
+                    ))}
+                  </div>
+
+                  {/* Audio Track Info Overlay */}
+                  <div className="relative z-10 px-3 flex items-center justify-between w-full pointer-events-none">
+                    <div className="bg-neutral-950/85 backdrop-blur-sm border border-emerald-800/60 rounded px-2 py-1 flex items-center gap-2">
+                      <Music className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-xs font-semibold text-emerald-200">
+                        {activeAudioMedia.originalName}
+                      </span>
+                      <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950 px-1 rounded border border-emerald-800">
+                        {audioEffectiveDuration.toFixed(1)}s
+                      </span>
+                    </div>
+
+                    <div className="bg-neutral-950/85 backdrop-blur-sm border border-neutral-700/60 rounded px-2 py-1 text-[10px] font-mono text-neutral-300">
+                      {audioConfig.loop
+                        ? `🔁 Repeated across full ${totalDuration.toFixed(1)}s timeline`
+                        : `Audio plays 0.0s – ${audioEffectiveDuration.toFixed(1)}s`}
+                    </div>
+                  </div>
+
+                  {/* Silent region indicator if audio ends before video and looping is off */}
+                  {!audioConfig.loop && audioEffectiveDuration < totalDuration && (
+                    <div
+                      className="absolute right-0 top-0 bottom-0 bg-neutral-900/90 border-l border-amber-600/60 flex items-center justify-center px-3 z-10"
+                      style={{
+                        width: `${Math.max(
+                          20,
+                          Math.min(60, ((totalDuration - audioEffectiveDuration) / totalDuration) * 100)
+                        )}%`,
+                      }}
+                    >
+                      <span className="text-[10px] text-amber-400 font-mono flex items-center gap-1 font-semibold">
+                        <span>🔇 Silent Gap ({(totalDuration - audioEffectiveDuration).toFixed(1)}s)</span>
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Audio Controls Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1 border-t border-neutral-800/80">
+                  {/* Audio Track Selector */}
+                  <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                    <span className="text-neutral-400 text-[11px] shrink-0">Switch track:</span>
+                    <select
+                      value={audioConfig?.mediaId || ''}
+                      onChange={(e) => {
+                        onSelectAudio(e.target.value);
+                        setIsAudioTrimming(false);
+                      }}
+                      className="flex-1 bg-neutral-950 border border-neutral-700 text-xs text-neutral-200 rounded-lg px-2.5 py-1 focus:border-emerald-500 focus:outline-none"
+                    >
+                      {audioTracks.map((track) => (
+                        <option key={track.id} value={track.id}>
+                          🎵 {track.originalName} ({track.duration ? `${track.duration.toFixed(0)}s` : 'Audio'})
+                        </option>
+                      ))}
+                      <option value="">(Remove audio / Silent)</option>
+                    </select>
+                  </div>
+
+                  {/* Loop toggle checkbox */}
+                  <label className="flex items-center gap-1.5 cursor-pointer text-neutral-300 hover:text-white bg-neutral-950 border border-neutral-800 px-2.5 py-1 rounded-lg">
+                    <input
+                      type="checkbox"
+                      checked={audioConfig.loop}
+                      onChange={(e) => onUpdateAudioConfig({ loop: e.target.checked })}
+                      className="rounded border-neutral-700 bg-neutral-800 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <Repeat className="w-3 h-3 text-emerald-400" />
+                    <span>Loop track across video</span>
+                  </label>
+
+                  {/* Volume Slider */}
+                  <div className="flex items-center gap-2 bg-neutral-950 border border-neutral-800 px-2.5 py-1 rounded-lg">
+                    <button
+                      onClick={() => onUpdateAudioConfig({ muted: !audioConfig.muted })}
+                      className="text-neutral-400 hover:text-white"
+                      title={audioConfig.muted ? 'Unmute' : 'Mute'}
+                    >
+                      {audioConfig.muted ? (
+                        <VolumeX className="w-3.5 h-3.5 text-red-400" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                      )}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={audioConfig.muted ? 0 : audioConfig.volume}
+                      onChange={(e) =>
+                        onUpdateAudioConfig({
+                          volume: parseFloat(e.target.value),
+                          muted: false,
+                        })
+                      }
+                      className="w-20 h-1 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
+                    />
+                    <span className="font-mono text-[10px] text-neutral-300 w-8 text-right">
+                      {Math.round((audioConfig.muted ? 0 : audioConfig.volume) * 100)}%
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* No audio selected prompt */
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-2">
+                <div className="flex items-center gap-2 text-xs text-neutral-400">
+                  <Music className="w-4 h-4 text-neutral-500" />
+                  <span>No background audio track currently assigned</span>
+                </div>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) onSelectAudio(e.target.value);
+                    }}
+                    className="bg-neutral-950 border border-emerald-800/80 text-xs text-emerald-300 rounded-lg px-3 py-1.5 focus:border-emerald-500 focus:outline-none"
                   >
-                    {audioConfig.muted ? (
-                      <VolumeX className="w-3.5 h-3.5 text-red-400" />
-                    ) : (
-                      <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                    )}
-                  </button>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={audioConfig.muted ? 0 : audioConfig.volume}
-                    onChange={(e) =>
-                      onUpdateAudioConfig({
-                        volume: parseFloat(e.target.value),
-                        muted: false,
-                      })
-                    }
-                    className="w-20 h-1 bg-neutral-700 rounded-lg appearance-none cursor-pointer accent-emerald-500"
-                  />
-                  <span className="font-mono text-[10px] text-neutral-400 w-8">
-                    {Math.round((audioConfig.muted ? 0 : audioConfig.volume) * 100)}%
-                  </span>
+                    <option value="">+ Choose background music track...</option>
+                    {audioTracks.map((track) => (
+                      <option key={track.id} value={track.id}>
+                        🎵 {track.originalName} ({track.duration ? `${track.duration.toFixed(0)}s` : 'Audio'})
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             )}
@@ -654,3 +966,4 @@ export const Timeline: React.FC<TimelineProps> = ({
     </div>
   );
 };
+
