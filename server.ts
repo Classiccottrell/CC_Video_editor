@@ -114,10 +114,40 @@ app.post("/api/upload", upload.single("file"), async (req, res) => {
   }
 });
 
-// Timeline Video Render Export
+// Timeline Video Render Export with Long-Form (30m+) Support & Job Tracking
+interface ExportJob {
+  id: string;
+  status: "processing" | "completed" | "failed" | "cancelled";
+  progress: number; // 0 - 100
+  currentTime: number; // in seconds
+  totalDuration: number; // in seconds
+  fps: number;
+  speed: string; // e.g. "6.2x"
+  etaSeconds: number;
+  filename?: string;
+  downloadUrl?: string;
+  fileSizeMb?: number;
+  error?: string;
+  process?: any;
+  startedAt: number;
+  updatedAt: number;
+}
+
+const exportJobs = new Map<string, ExportJob>();
+
+// Cleanup older jobs periodically (older than 2 hours)
+setInterval(() => {
+  const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+  for (const [id, job] of exportJobs.entries()) {
+    if (job.updatedAt < twoHoursAgo) {
+      exportJobs.delete(id);
+    }
+  }
+}, 30 * 60 * 1000);
+
 app.post("/api/export", async (req, res) => {
   try {
-    const { clips, audioTrack, resolution, fps = 30, textOverlays = [] } = req.body;
+    const { clips, audioTrack, resolution, fps = 30, textOverlays = [], preset: customPreset } = req.body;
 
     if (!clips || !Array.isArray(clips) || clips.length === 0) {
       return res.status(400).json({ error: "No clips provided in timeline." });
@@ -131,12 +161,29 @@ app.post("/api/export", async (req, res) => {
     const outputFilename = `${exportId}.mp4`;
     const outputPath = path.join(EXPORT_DIR, outputFilename);
 
-    console.log(`Starting export ${exportId} with ${clips.length} clips and ${textOverlays?.length || 0} text overlays...`);
+    // Compute total durations
+    const visualDuration = clips.reduce((sum: number, c: any) => sum + (parseFloat(c.duration) || 5), 0);
+    const rawAudioDuration = audioTrack?.sourceDuration ? parseFloat(audioTrack.sourceDuration) : 0;
+    const audioTrimStart = Math.max(0, parseFloat(audioTrack?.trimStart || 0));
+    const audioTrimEnd =
+      audioTrack?.trimEnd && parseFloat(audioTrack.trimEnd) > audioTrimStart
+        ? parseFloat(audioTrack.trimEnd)
+        : rawAudioDuration;
+    const audioDuration = Math.max(0, audioTrimEnd - audioTrimStart);
+
+    // Total target duration: totality of the longest element (audio or video)
+    const targetTotalDuration = Math.max(visualDuration, audioDuration, 0.1);
+
+    console.log(
+      `Starting long-form export ${exportId}: totalDuration=${targetTotalDuration.toFixed(1)}s (${(
+        targetTotalDuration / 60
+      ).toFixed(1)}m), ${clips.length} clips, ${textOverlays?.length || 0} overlays`
+    );
 
     // Prepare inputs and filter graph
     const ffmpegArgs: string[] = ["-y"];
     const filterComplex: string[] = [];
-    let totalVisualDuration = 0;
+    let currentInputIdx = 0;
 
     for (let i = 0; i < clips.length; i++) {
       const clip = clips[i];
@@ -153,11 +200,11 @@ app.post("/api/export", async (req, res) => {
 
       if (clip.type === "image") {
         const dur = Math.max(0.5, parseFloat(clip.duration || 5));
-        totalVisualDuration += dur;
         ffmpegArgs.push("-loop", "1", "-t", String(dur), "-i", filePath);
         filterComplex.push(
-          `[${i}:v]scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
+          `[${currentInputIdx}:v]scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
         );
+        currentInputIdx++;
       } else {
         // Video clip trimming & looping support
         const trimStart = Math.max(0, parseFloat(clip.trimStart ?? 0));
@@ -169,31 +216,41 @@ app.post("/api/export", async (req, res) => {
           : Math.max(0.1, parseFloat(clip.sourceDuration || targetDur));
         const trimEnd = hasTrimEnd ? clip.trimEnd : trimStart + segDur;
 
-        ffmpegArgs.push("-i", filePath);
+        const isLooped = Boolean(clip.loop || targetDur > segDur + 0.05);
 
-        if (clip.loop && targetDur > segDur) {
-          // Looped video clip: set exact targetFps before loop to guarantee buffer frame count
-          const loopFrames = Math.max(1, Math.round(segDur * targetFps));
-          filterComplex.push(
-            `[${i}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},` +
-              `setpts=PTS-STARTPTS,fps=${targetFps},` +
-              `loop=loop=-1:size=${loopFrames}:start=0,` +
-              `trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,` +
-              `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
-              `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[v${i}]`
-          );
-          totalVisualDuration += targetDur;
+        if (isLooped) {
+          // For untrimmed clips, use demuxer -stream_loop to prevent FFmpeg from caching thousands of uncompressed frames in RAM
+          if (trimStart <= 0.01 && !hasTrimEnd) {
+            ffmpegArgs.push("-stream_loop", "-1", "-i", filePath);
+            filterComplex.push(
+              `[${currentInputIdx}:v]trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,` +
+                `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
+                `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
+            );
+          } else {
+            // For trimmed clips, cap loop filter buffer to prevent OOM
+            const loopFrames = Math.max(1, Math.min(600, Math.round(segDur * targetFps)));
+            ffmpegArgs.push("-i", filePath);
+            filterComplex.push(
+              `[${currentInputIdx}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},` +
+                `setpts=PTS-STARTPTS,fps=${targetFps},` +
+                `loop=loop=-1:size=${loopFrames}:start=0,` +
+                `trim=duration=${targetDur.toFixed(3)},setpts=PTS-STARTPTS,` +
+                `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
+                `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[v${i}]`
+            );
+          }
         } else {
-          // Standard trimmed or untrimmed clip
-          const actualDur = hasTrimEnd ? segDur : targetDur;
+          // Standard non-looped video
+          ffmpegArgs.push("-i", filePath);
           filterComplex.push(
-            `[${i}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},` +
+            `[${currentInputIdx}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},` +
               `setpts=PTS-STARTPTS,` +
               `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
               `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${targetFps}[v${i}]`
           );
-          totalVisualDuration += actualDur;
         }
+        currentInputIdx++;
       }
     }
 
@@ -201,6 +258,16 @@ app.post("/api/export", async (req, res) => {
     const vInputs = clips.map((_, i) => `[v${i}]`).join("");
     let currentVStream = "[concatv]";
     filterComplex.push(`${vInputs}concat=n=${clips.length}:v=1:a=0${currentVStream}`);
+
+    // If visual clips are shorter than audio track, loop or extend visual stream to match targetTotalDuration
+    if (visualDuration < targetTotalDuration - 0.1 && clips.length > 0) {
+      const extendVStream = "[extendedv]";
+      // Repeat the visual stream to cover full audio runtime
+      filterComplex.push(
+        `${currentVStream}loop=loop=-1:size=${Math.min(900, Math.round(visualDuration * targetFps))}:start=0,trim=duration=${targetTotalDuration.toFixed(3)},setpts=PTS-STARTPTS${extendVStream}`
+      );
+      currentVStream = extendVStream;
+    }
 
     // Text Overlays processing
     if (Array.isArray(textOverlays) && textOverlays.length > 0) {
@@ -255,7 +322,6 @@ app.post("/api/export", async (req, res) => {
             : overlay.color;
         }
 
-        // Scale font size proportionally for output resolution (base 1080p)
         const baseFontSize = Number(overlay.fontSize) || 48;
         const scaledFontSize = Math.max(16, Math.round(baseFontSize * (targetHeight / 1080)));
 
@@ -272,7 +338,7 @@ app.post("/api/export", async (req, res) => {
 
     // Audio input handling
     let hasAudio = false;
-    const audioIndex = clips.length;
+    const audioInputIndex = currentInputIdx;
 
     if (audioTrack && audioTrack.filename) {
       let audioPath = path.join(UPLOAD_DIR, audioTrack.filename);
@@ -284,86 +350,206 @@ app.post("/api/export", async (req, res) => {
       }
 
       if (fs.existsSync(audioPath)) {
-        ffmpegArgs.push("-i", audioPath);
         const volume = typeof audioTrack.volume === "number" ? audioTrack.volume : 1.0;
-        const audioTrimStart = Math.max(0, parseFloat(audioTrack.trimStart || 0));
         const hasAudioTrimEnd = typeof audioTrack.trimEnd === "number" && audioTrack.trimEnd > audioTrimStart;
 
-        let atrimFilter = `atrim=start=${audioTrimStart.toFixed(3)}`;
-        if (hasAudioTrimEnd) {
-          atrimFilter += `:end=${audioTrack.trimEnd.toFixed(3)}`;
-        }
-        atrimFilter += ",asetpts=PTS-STARTPTS";
-
         if (audioTrack.loop) {
-          filterComplex.push(`[${audioIndex}:a]${atrimFilter},aloop=loop=-1:size=2e+09,volume=${volume}[outa]`);
+          // Use demuxer-level stream looping for audio - avoids huge sample memory allocations
+          ffmpegArgs.push("-stream_loop", "-1", "-i", audioPath);
+          filterComplex.push(
+            `[${audioInputIndex}:a]atrim=start=${audioTrimStart.toFixed(3)}:duration=${targetTotalDuration.toFixed(
+              3
+            )},asetpts=PTS-STARTPTS,volume=${volume}[outa]`
+          );
         } else {
-          filterComplex.push(`[${audioIndex}:a]${atrimFilter},volume=${volume}[outa]`);
+          ffmpegArgs.push("-i", audioPath);
+          let atrimFilter = `atrim=start=${audioTrimStart.toFixed(3)}`;
+          if (hasAudioTrimEnd) {
+            atrimFilter += `:end=${audioTrack.trimEnd.toFixed(3)}`;
+          }
+          atrimFilter += `,asetpts=PTS-STARTPTS,volume=${volume}`;
+          filterComplex.push(`[${audioInputIndex}:a]${atrimFilter}[outa]`);
         }
         hasAudio = true;
       }
     }
 
-    if (hasAudio) {
-      // Audio stream is mapped via [outa] in filterComplex
-    } else {
-      // Generate clean silent stereo stream in filterComplex so exported video has proper audio
+    if (!hasAudio) {
+      // Clean silent audio so the output container has standard audio stream
       filterComplex.push("anullsrc=channel_layout=stereo:sample_rate=44100[outa]");
     }
+
+    // High performance encoding for 30+ minute videos
+    // 'veryfast' or 'ultrafast' allows encoding 30-60 min videos in minutes without CPU stalling
+    const preset = customPreset || (targetTotalDuration >= 600 ? "veryfast" : "fast");
 
     ffmpegArgs.push("-filter_complex", filterComplex.join(";"));
     ffmpegArgs.push("-map", currentVStream);
     ffmpegArgs.push("-map", "[outa]");
 
     ffmpegArgs.push(
+      "-progress", "pipe:1", // Emit machine-readable progress on stdout
       "-c:v", "libx264",
-      "-preset", "fast",
-      "-crf", "22",
+      "-preset", preset,
+      "-crf", "23",
       "-pix_fmt", "yuv420p",
+      "-threads", "0",
       "-c:a", "aac",
       "-b:a", "192k",
-      "-t", String(totalVisualDuration),
+      "-t", targetTotalDuration.toFixed(3),
       "-movflags", "+faststart",
       outputPath
     );
 
-    console.log("FFmpeg invocation args:", ffmpegArgs.join(" "));
+    console.log(`FFmpeg spawn args for ${exportId}:`, ffmpegArgs.join(" "));
 
     const ffmpegProcess = spawn("ffmpeg", ffmpegArgs);
-    let stderrData = "";
 
-    ffmpegProcess.stderr.on("data", (data) => {
-      stderrData += data.toString();
-    });
+    const job: ExportJob = {
+      id: exportId,
+      status: "processing",
+      progress: 0,
+      currentTime: 0,
+      totalDuration: targetTotalDuration,
+      fps: targetFps,
+      speed: "0x",
+      etaSeconds: Math.round(targetTotalDuration / 3),
+      process: ffmpegProcess,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    };
 
-    await new Promise<void>((resolve, reject) => {
-      ffmpegProcess.on("close", (code) => {
-        if (code === 0) {
-          resolve();
-        } else {
-          console.error("FFmpeg failure log:\n", stderrData.slice(-1000));
-          reject(new Error(`FFmpeg exited with code ${code}`));
+    exportJobs.set(exportId, job);
+
+    let stderrBuffer = "";
+
+    // Parse real-time progress from stdout (-progress pipe:1)
+    ffmpegProcess.stdout.on("data", (data: Buffer) => {
+      const text = data.toString();
+      const lines = text.split("\n");
+      for (const line of lines) {
+        const parts = line.trim().split("=");
+        if (parts.length === 2) {
+          const key = parts[0].trim();
+          const val = parts[1].trim();
+
+          if (key === "out_time_us") {
+            const us = parseInt(val, 10);
+            if (!isNaN(us)) {
+              job.currentTime = Math.max(0, us / 1000000);
+              job.progress = Math.min(99.5, Math.round((job.currentTime / targetTotalDuration) * 1000) / 10);
+            }
+          } else if (key === "fps") {
+            const parsedFps = parseFloat(val);
+            if (!isNaN(parsedFps)) job.fps = parsedFps;
+          } else if (key === "speed") {
+            job.speed = val;
+            const speedMultiplier = parseFloat(val.replace("x", ""));
+            if (!isNaN(speedMultiplier) && speedMultiplier > 0) {
+              const remainingSec = Math.max(0, targetTotalDuration - job.currentTime);
+              job.etaSeconds = Math.round(remainingSec / speedMultiplier);
+            }
+          }
         }
-      });
-      ffmpegProcess.on("error", reject);
+      }
+      job.updatedAt = Date.now();
     });
 
-    const stat = fs.statSync(outputPath);
-    const fileSizeMb = Math.round((stat.size / (1024 * 1024)) * 100) / 100;
+    ffmpegProcess.stderr.on("data", (data: Buffer) => {
+      stderrBuffer += data.toString();
+      if (stderrBuffer.length > 50000) {
+        stderrBuffer = stderrBuffer.slice(-20000);
+      }
+    });
 
+    ffmpegProcess.on("close", (code) => {
+      job.process = undefined;
+      job.updatedAt = Date.now();
+
+      if (code === 0 && fs.existsSync(outputPath)) {
+        try {
+          const stat = fs.statSync(outputPath);
+          job.status = "completed";
+          job.progress = 100;
+          job.currentTime = targetTotalDuration;
+          job.downloadUrl = `/exports/${outputFilename}`;
+          job.filename = outputFilename;
+          job.fileSizeMb = Math.round((stat.size / (1024 * 1024)) * 100) / 100;
+          console.log(`Export ${exportId} completed successfully! Size: ${job.fileSizeMb}MB`);
+        } catch (e: any) {
+          job.status = "failed";
+          job.error = `Failed to stat output file: ${e.message}`;
+        }
+      } else if (job.status !== "cancelled") {
+        job.status = "failed";
+        job.error = `FFmpeg exited with code ${code}. Error: ${stderrBuffer.slice(-500)}`;
+        console.error(`Export ${exportId} failed with code ${code}:\n`, stderrBuffer.slice(-1000));
+      }
+    });
+
+    ffmpegProcess.on("error", (err) => {
+      job.process = undefined;
+      job.status = "failed";
+      job.error = err.message;
+      job.updatedAt = Date.now();
+      console.error(`Export ${exportId} spawn error:`, err);
+    });
+
+    // Return immediate response with jobId for asynchronous polling (no connection timeout!)
     res.json({
       success: true,
-      filename: outputFilename,
-      downloadUrl: `/exports/${outputFilename}`,
-      fileSizeMb,
-      duration: totalVisualDuration,
-      resolution: { width: targetWidth, height: targetHeight },
-      message: "Video successfully rendered!",
+      jobId: exportId,
+      status: "processing",
+      totalDuration: targetTotalDuration,
+      message: "Export rendering started in background",
     });
   } catch (err: any) {
-    console.error("Export error:", err);
-    res.status(500).json({ error: err.message || "Export failed" });
+    console.error("Export endpoint error:", err);
+    res.status(500).json({ error: err.message || "Export initialization failed" });
   }
+});
+
+// Real-time Export Job Status Polling
+app.get("/api/export/status/:jobId", (req, res) => {
+  const job = exportJobs.get(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ error: "Export job not found or expired" });
+  }
+
+  res.json({
+    jobId: job.id,
+    status: job.status,
+    progress: job.progress,
+    currentTime: job.currentTime,
+    totalDuration: job.totalDuration,
+    fps: job.fps,
+    speed: job.speed,
+    etaSeconds: job.etaSeconds,
+    filename: job.filename,
+    downloadUrl: job.downloadUrl,
+    fileSizeMb: job.fileSizeMb,
+    error: job.error,
+  });
+});
+
+// Cancel active export job
+app.post("/api/export/cancel/:jobId", (req, res) => {
+  const job = exportJobs.get(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ error: "Export job not found" });
+  }
+
+  if (job.status === "processing" && job.process) {
+    try {
+      job.status = "cancelled";
+      job.process.kill("SIGTERM");
+      console.log(`Export job ${job.id} cancelled by user.`);
+    } catch (e: any) {
+      console.warn(`Error cancelling export job ${job.id}:`, e);
+    }
+  }
+
+  res.json({ success: true, message: "Export cancelled" });
 });
 
 // Serve exported videos

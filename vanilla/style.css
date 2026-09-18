@@ -557,6 +557,119 @@ header {
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.72rem;
   color: #93c5fd;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.clip-inline-edit {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: rgba(0, 0, 0, 0.4);
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(99, 102, 241, 0.3);
+}
+
+.clip-duration-inline-input {
+  width: 58px;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #a5b4fc;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: right;
+}
+
+.clip-duration-inline-input:focus {
+  background: #0d1117;
+  color: #fff;
+  border-radius: 2px;
+}
+
+.btn-loop-settings {
+  background: none;
+  border: none;
+  color: #818cf8;
+  cursor: pointer;
+  padding: 1px 3px;
+  font-size: 0.75rem;
+  opacity: 0.8;
+  transition: opacity 0.15s, transform 0.15s;
+}
+
+.btn-loop-settings:hover {
+  opacity: 1;
+  transform: scale(1.15);
+}
+
+.track-audio-gap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px;
+  height: 64px;
+  min-width: 220px;
+  flex: 1;
+  background: rgba(16, 185, 129, 0.05);
+  border: 1px dashed rgba(16, 185, 129, 0.35);
+  border-radius: 6px;
+  color: #34d399;
+  font-size: 0.75rem;
+  flex-shrink: 0;
+}
+
+.btn-loop-match {
+  background: #059669;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.15s;
+}
+
+.btn-loop-match:hover {
+  background: #10b981;
+}
+
+.loop-preset-btn {
+  background: #1e2433;
+  color: #cbd5e1;
+  border: 1px solid #333d56;
+  border-radius: 4px;
+  padding: 5px 10px;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.loop-preset-btn:hover {
+  background: #312e81;
+  color: #fff;
+  border-color: #6366f1;
+}
+
+.loop-preset-btn.highlight {
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.4);
+  font-weight: 600;
+}
+
+.loop-preset-btn.highlight:hover {
+  background: rgba(16, 185, 129, 0.25);
+  border-color: #34d399;
 }
 
 /* Audio Lane */

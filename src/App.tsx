@@ -94,16 +94,24 @@ export default function App() {
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isCodeModalOpen, setIsCodeModalOpen] = useState(false);
 
-  // Computed total timeline duration
-  const totalDuration = useMemo(() => {
-    return timelineClips.reduce((sum, clip) => sum + (Number(clip.duration) || 5), 0);
-  }, [timelineClips]);
-
   // Active audio media item
   const activeAudioMedia = useMemo(() => {
     if (!audioConfig?.mediaId) return null;
     return mediaList.find((m) => m.id === audioConfig.mediaId) || null;
   }, [audioConfig, mediaList]);
+
+  // Computed total timeline duration: totality of the longest clip (audio or video)
+  const totalDuration = useMemo(() => {
+    const visualDuration = timelineClips.reduce((sum, clip) => sum + (Number(clip.duration) || 5), 0);
+    const rawAudioDuration = activeAudioMedia?.duration ? Number(activeAudioMedia.duration) : 0;
+    const audioTrimStart = audioConfig?.trimStart || 0;
+    const audioTrimEnd =
+      audioConfig?.trimEnd && audioConfig.trimEnd > audioTrimStart
+        ? audioConfig.trimEnd
+        : rawAudioDuration;
+    const audioDuration = Math.max(0, audioTrimEnd - audioTrimStart);
+    return Math.max(visualDuration, audioDuration, 0.1);
+  }, [timelineClips, activeAudioMedia, audioConfig]);
 
   // Upload handler for user files
   const handleUpload = async (files: FileList | File[]) => {

@@ -134,6 +134,51 @@
     </div>
   </div>
 
+  <!-- Loop & Duration Settings Modal -->
+  <div class="modal-backdrop" id="loop-modal" style="display:none;">
+    <div class="modal-content" style="max-width: 460px;">
+      <div class="modal-header">
+        <h3 id="loop-modal-title">Clip Duration & Looping</h3>
+        <button class="btn-icon" onclick="closeLoopModal()">&times;</button>
+      </div>
+      <div style="margin-top: 10px; font-size: 0.85rem; color: var(--text-secondary);" id="loop-modal-info">
+        Original video length: <span id="loop-modal-orig" style="color:#fff; font-weight:600;">10.0s</span>
+      </div>
+
+      <div style="margin-top: 16px; display:flex; flex-direction:column; gap:14px;">
+        <div>
+          <label style="display:block; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px;">
+            Target Duration:
+          </label>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <input type="number" id="loop-modal-seconds" step="0.1" min="0.5" style="flex:1; background: #0d1117; border: 1px solid var(--border-subtle); color: #fff; border-radius: 6px; padding: 8px 12px; font-size: 0.95rem; font-family: monospace;">
+            <span style="color:var(--text-muted); font-size:0.85rem; width:30px;">sec</span>
+          </div>
+        </div>
+
+        <div>
+          <label style="display:block; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px;">
+            Or Number of Repetitions / Loops:
+          </label>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <input type="number" id="loop-modal-loops" step="0.1" min="1" style="flex:1; background: #0d1117; border: 1px solid var(--border-subtle); color: #fff; border-radius: 6px; padding: 8px 12px; font-size: 0.95rem; font-family: monospace;">
+            <span style="color:var(--text-muted); font-size:0.85rem; width:30px;">loops</span>
+          </div>
+        </div>
+
+        <div>
+          <span style="display:block; font-size: 0.75rem; color: var(--text-muted); margin-bottom: 6px;">Quick Presets:</span>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;" id="loop-modal-presets"></div>
+        </div>
+      </div>
+
+      <div style="margin-top: 20px; display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn btn-secondary" onclick="closeLoopModal()" style="font-size:0.85rem;">Cancel</button>
+        <button class="btn btn-primary" onclick="applyLoopModal()" style="font-size:0.85rem;">Apply Duration</button>
+      </div>
+    </div>
+  </div>
+
   <script src="script.js"></script>
 </body>
 </html>

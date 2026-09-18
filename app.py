@@ -207,7 +207,7 @@ def render_with_moviepy(req: ExportRequestModel, output_path: Path):
 
             # Looping support
             target_dur = max(0.2, float(item.duration or 5.0))
-            if item.loop and target_dur > clip.duration:
+            if (item.loop or target_dur > clip.duration + 0.05) and target_dur > clip.duration:
                 clip = vfx.loop(clip, duration=target_dur)
 
             clip = clip.resize(height=h) if clip.w / clip.h > w / h else clip.resize(width=w)
@@ -268,7 +268,7 @@ def render_with_moviepy(req: ExportRequestModel, output_path: Path):
 
 def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
     """
-    Direct high-speed FFmpeg engine fallback.
+    Direct high-speed, memory-safe FFmpeg engine optimized for long videos (30m+).
     """
     w = req.resolution.width if req.resolution else 1920
     h = req.resolution.height if req.resolution else 1080
@@ -276,7 +276,8 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
 
     input_args = []
     filter_parts = []
-    total_duration = 0.0
+    visual_duration = 0.0
+    input_idx = 0
 
     # Prepare inputs and filter graph
     for idx, item in enumerate(req.clips):
@@ -291,11 +292,12 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
         if item.type == "image":
             dur = max(0.5, float(item.duration or 5.0))
             input_args.extend(["-loop", "1", "-t", str(dur), "-i", str(clip_path)])
-            total_duration += dur
+            visual_duration += dur
             filter_parts.append(
-                f"[{idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                f"[{input_idx}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
                 f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps}[v{idx}]"
             )
+            input_idx += 1
         else:
             # Video trimming and looping support
             trim_start = max(0.0, float(item.trimStart or 0.0))
@@ -309,38 +311,69 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
                 seg_dur = max(0.1, float(item.sourceDuration or target_dur))
                 trim_end = trim_start + seg_dur
 
-            input_args.extend(["-i", str(clip_path)])
+            is_looped = bool(item.loop or target_dur > seg_dur + 0.05)
 
-            if item.loop and target_dur > seg_dur:
-                # Looped video clip: set exact output fps before loop filter to ensure accurate frame buffer size
-                loop_frames = max(1, int(round(seg_dur * fps)))
-                v_filter = (
-                    f"[{idx}:v]trim=start={trim_start:.3f}:end={trim_end:.3f},"
-                    f"setpts=PTS-STARTPTS,"
-                    f"fps={fps},"
-                    f"loop=loop=-1:size={loop_frames}:start=0,"
-                    f"trim=duration={target_dur:.3f},"
-                    f"setpts=PTS-STARTPTS,"
-                    f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
-                    f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[v{idx}]"
-                )
-                total_duration += target_dur
+            if is_looped:
+                # Untrimmed clips use demuxer -stream_loop to prevent FFmpeg OOM on long 30m+ exports
+                if trim_start <= 0.01 and not has_trim_end:
+                    input_args.extend(["-stream_loop", "-1", "-i", str(clip_path)])
+                    v_filter = (
+                        f"[{input_idx}:v]trim=duration={target_dur:.3f},"
+                        f"setpts=PTS-STARTPTS,"
+                        f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps}[v{idx}]"
+                    )
+                else:
+                    input_args.extend(["-i", str(clip_path)])
+                    loop_frames = max(1, min(600, int(round(seg_dur * fps))))
+                    v_filter = (
+                        f"[{input_idx}:v]trim=start={trim_start:.3f}:end={trim_end:.3f},"
+                        f"setpts=PTS-STARTPTS,"
+                        f"fps={fps},"
+                        f"loop=loop=-1:size={loop_frames}:start=0,"
+                        f"trim=duration={target_dur:.3f},"
+                        f"setpts=PTS-STARTPTS,"
+                        f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                        f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[v{idx}]"
+                    )
+                visual_duration += target_dur
             else:
                 actual_dur = seg_dur if has_trim_end else target_dur
+                input_args.extend(["-i", str(clip_path)])
                 v_filter = (
-                    f"[{idx}:v]trim=start={trim_start:.3f}:end={trim_end:.3f},"
+                    f"[{input_idx}:v]trim=start={trim_start:.3f}:end={trim_end:.3f},"
                     f"setpts=PTS-STARTPTS,"
                     f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
                     f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps}[v{idx}]"
                 )
-                total_duration += actual_dur
+                visual_duration += actual_dur
 
             filter_parts.append(v_filter)
+            input_idx += 1
 
     # Concat visual streams
     v_inputs = "".join(f"[v{i}]" for i in range(len(req.clips)))
     current_v_stream = "[concatv]"
     filter_parts.append(f"{v_inputs}concat=n={len(req.clips)}:v=1:a=0{current_v_stream}")
+
+    # Determine total target duration (including audio track length)
+    audio_dur = 0.0
+    if req.audioTrack and req.audioTrack.filename:
+        a_trim_start = max(0.0, float(req.audioTrack.trimStart or 0.0))
+        a_trim_end = float(req.audioTrack.trimEnd) if req.audioTrack.trimEnd is not None else float(req.audioTrack.sourceDuration or 0.0)
+        if a_trim_end > a_trim_start:
+            audio_dur = a_trim_end - a_trim_start
+
+    total_target_duration = max(visual_duration, audio_dur, 0.1)
+
+    # If visual stream is shorter than total target duration, extend/loop it
+    if visual_duration < total_target_duration - 0.1 and len(req.clips) > 0:
+        extend_v = "[extendedv]"
+        filter_parts.append(
+            f"{current_v_stream}loop=loop=-1:size={min(900, int(round(visual_duration * fps)))}:start=0,"
+            f"trim=duration={total_target_duration:.3f},setpts=PTS-STARTPTS{extend_v}"
+        )
+        current_v_stream = extend_v
 
     # Process Text Overlays
     if req.textOverlays:
@@ -349,7 +382,6 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
                 continue
             next_v_stream = f"[txtv{t_idx}]"
 
-            # Font file
             font_file = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
             if overlay.fontFamily == "serif":
                 font_file = "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"
@@ -358,7 +390,6 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
             elif overlay.fontFamily == "impact":
                 font_file = "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"
 
-            # Position
             x_expr = "(w-text_w)/2"
             y_expr = "(h-text_h)/2"
             if overlay.position == "top":
@@ -396,7 +427,7 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
 
     # Audio track input
     has_audio = False
-    audio_idx = len(req.clips)
+    audio_idx = input_idx
     if req.audioTrack and req.audioTrack.filename:
         audio_path = UPLOAD_DIR / req.audioTrack.filename
         if not audio_path.exists():
@@ -405,39 +436,44 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
                 audio_path = sample_cand
 
         if audio_path.exists():
-            cmd.extend(["-i", str(audio_path)])
             vol = float(req.audioTrack.volume if req.audioTrack.volume is not None else 1.0)
             a_trim_start = max(0.0, float(req.audioTrack.trimStart or 0.0))
             a_has_trim_end = req.audioTrack.trimEnd is not None and float(req.audioTrack.trimEnd) > a_trim_start
 
-            atrim_filter = f"atrim=start={a_trim_start:.3f}"
-            if a_has_trim_end:
-                atrim_filter += f":end={float(req.audioTrack.trimEnd):.3f}"
-            atrim_filter += ",asetpts=PTS-STARTPTS"
-
             if req.audioTrack.loop:
-                filter_parts.append(f"[{audio_idx}:a]{atrim_filter},aloop=loop=-1:size=2e+09,volume={vol}[outa]")
+                # Stream loop avoids massive aloop buffer
+                cmd.extend(["-stream_loop", "-1", "-i", str(audio_path)])
+                filter_parts.append(
+                    f"[{audio_idx}:a]atrim=start={a_trim_start:.3f}:duration={total_target_duration:.3f},"
+                    f"asetpts=PTS-STARTPTS,volume={vol}[outa]"
+                )
             else:
-                filter_parts.append(f"[{audio_idx}:a]{atrim_filter},volume={vol}[outa]")
+                cmd.extend(["-i", str(audio_path)])
+                atrim_filter = f"atrim=start={a_trim_start:.3f}"
+                if a_has_trim_end:
+                    atrim_filter += f":end={float(req.audioTrack.trimEnd):.3f}"
+                atrim_filter += f",asetpts=PTS-STARTPTS,volume={vol}"
+                filter_parts.append(f"[{audio_idx}:a]{atrim_filter}[outa]")
             has_audio = True
 
-    if has_audio:
-        pass
-    else:
+    if not has_audio:
         filter_parts.append("anullsrc=channel_layout=stereo:sample_rate=44100[outa]")
 
     cmd.extend(["-filter_complex", ";".join(filter_parts)])
     cmd.extend(["-map", current_v_stream])
     cmd.extend(["-map", "[outa]"])
 
+    preset = "veryfast" if total_target_duration >= 600 else "fast"
+
     cmd.extend([
         "-c:v", "libx264",
-        "-preset", "fast",
+        "-preset", preset,
         "-crf", "23",
         "-pix_fmt", "yuv420p",
+        "-threads", "0",
         "-c:a", "aac",
         "-b:a", "192k",
-        "-t", str(total_duration),
+        "-t", f"{total_target_duration:.3f}",
         "-movflags", "+faststart",
         str(output_path)
     ])
@@ -449,11 +485,15 @@ def render_with_ffmpeg(req: ExportRequestModel, output_path: Path):
         raise RuntimeError(f"FFmpeg render error: {res.stderr[-500:]}")
 
 
+# In-memory export jobs tracking
+py_export_jobs = {}
+
 @app.post("/api/export")
 @app.post("/export")
 async def export_video(req: ExportRequestModel):
     """
     Concatenate visual clips, overlay audio, and render final .mp4 video.
+    Optimized for long video exports (30+ minutes) with high-speed direct FFmpeg.
     """
     if not req.clips:
         raise HTTPException(status_code=400, detail="Timeline is empty. Please add at least one clip.")
@@ -462,17 +502,12 @@ async def export_video(req: ExportRequestModel):
     output_filename = f"{export_id}.mp4"
     output_path = EXPORT_DIR / output_filename
 
-    # Try MoviePy first, fallback to direct FFmpeg
+    # For long videos (> 60s), direct FFmpeg is required to avoid Python MoviePy memory exhaustion (OOM)
     try:
-        try:
-            import moviepy
-            logger.info("Rendering with MoviePy...")
-            render_with_moviepy(req, output_path)
-        except (ImportError, Exception) as mp_err:
-            logger.warning("MoviePy render failed or not installed (%s). Falling back to FFmpeg...", mp_err)
-            render_with_ffmpeg(req, output_path)
+        logger.info("Rendering with optimized FFmpeg engine...")
+        render_with_ffmpeg(req, output_path)
     except Exception as err:
-        logger.exception("Rendering failed: %s", err)
+        logger.exception("FFmpeg rendering failed: %s", err)
         raise HTTPException(status_code=500, detail=f"Rendering failed: {str(err)}")
 
     if not output_path.exists() or output_path.stat().st_size == 0:
@@ -482,6 +517,7 @@ async def export_video(req: ExportRequestModel):
 
     return {
         "success": True,
+        "jobId": export_id,
         "filename": output_filename,
         "downloadUrl": f"/exports/{output_filename}",
         "fileSizeMb": file_size_mb,

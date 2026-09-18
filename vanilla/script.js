@@ -199,6 +199,7 @@ function updateAudioSelect() {
   audioSelect.onchange = (e) => {
     selectedAudioId = e.target.value;
     updateAudioSelect();
+    updateTimeline();
   };
 }
 
@@ -222,6 +223,7 @@ visualTrack.addEventListener("drop", (e) => {
     if (item.type === "audio") {
       selectedAudioId = item.id;
       updateAudioSelect();
+      updateTimeline();
     } else {
       timelineClips.push({
         timelineId: "tl_" + Math.random().toString(36).substring(2, 9),
@@ -241,13 +243,142 @@ visualTrack.addEventListener("drop", (e) => {
   }
 });
 
+let activeLoopClipIndex = null;
+
+window.openLoopModal = function(index) {
+  activeLoopClipIndex = index;
+  const clip = timelineClips[index];
+  if (!clip) return;
+
+  const srcDur = clip.sourceDuration || clip.duration || 10;
+  const modal = document.getElementById("loop-modal");
+  const title = document.getElementById("loop-modal-title");
+  const orig = document.getElementById("loop-modal-orig");
+  const secInput = document.getElementById("loop-modal-seconds");
+  const loopInput = document.getElementById("loop-modal-loops");
+  const presets = document.getElementById("loop-modal-presets");
+
+  title.textContent = `Clip #${index + 1} Duration & Looping`;
+  orig.textContent = `${srcDur.toFixed(1)}s • ${clip.originalName}`;
+  secInput.value = clip.duration.toFixed(1);
+  loopInput.value = (clip.duration / srcDur).toFixed(2);
+
+  secInput.oninput = () => {
+    const s = parseFloat(secInput.value) || srcDur;
+    loopInput.value = (s / srcDur).toFixed(2);
+  };
+
+  loopInput.oninput = () => {
+    const l = parseFloat(loopInput.value) || 1;
+    secInput.value = (l * srcDur).toFixed(1);
+  };
+
+  presets.innerHTML = "";
+
+  const selectedAudio = mediaPool.find((m) => m.id === selectedAudioId);
+  if (selectedAudio && selectedAudio.duration) {
+    const aDur = parseFloat(selectedAudio.duration);
+    const audioBtn = document.createElement("button");
+    audioBtn.className = "loop-preset-btn highlight";
+    audioBtn.innerHTML = `🎵 Match Audio (${aDur.toFixed(1)}s • ${(aDur / srcDur).toFixed(1)}x)`;
+    audioBtn.onclick = () => {
+      secInput.value = aDur.toFixed(1);
+      loopInput.value = (aDur / srcDur).toFixed(2);
+    };
+    presets.appendChild(audioBtn);
+  }
+
+  const presetList = [
+    { label: "Original (1x)", factor: 1 },
+    { label: "2x Loop", factor: 2 },
+    { label: "5x Loop", factor: 5 },
+    { label: "10x Loop", factor: 10 },
+    { label: "30s", dur: 30 },
+    { label: "1 Min (60s)", dur: 60 },
+    { label: "5 Min (300s)", dur: 300 },
+  ];
+
+  presetList.forEach((p) => {
+    const btn = document.createElement("button");
+    btn.className = "loop-preset-btn";
+    btn.textContent = p.label;
+    btn.onclick = () => {
+      const targetSec = p.dur !== undefined ? p.dur : p.factor * srcDur;
+      secInput.value = targetSec.toFixed(1);
+      loopInput.value = (targetSec / srcDur).toFixed(2);
+    };
+    presets.appendChild(btn);
+  });
+
+  modal.style.display = "flex";
+  secInput.focus();
+  secInput.select();
+};
+
+window.closeLoopModal = function() {
+  const modal = document.getElementById("loop-modal");
+  if (modal) modal.style.display = "none";
+  activeLoopClipIndex = null;
+};
+
+window.applyLoopModal = function() {
+  if (activeLoopClipIndex === null || !timelineClips[activeLoopClipIndex]) {
+    closeLoopModal();
+    return;
+  }
+  const clip = timelineClips[activeLoopClipIndex];
+  const srcDur = clip.sourceDuration || clip.duration || 10;
+  const secInput = document.getElementById("loop-modal-seconds");
+  const newDur = Math.max(0.5, parseFloat(secInput.value) || srcDur);
+
+  clip.duration = newDur;
+  clip.loop = newDur > srcDur + 0.05;
+
+  closeLoopModal();
+  updateTimeline();
+};
+
+window.manualSetClipDuration = function(index, val) {
+  const clip = timelineClips[index];
+  if (!clip) return;
+  const srcDur = clip.sourceDuration || clip.duration || 10;
+  const newDur = Math.max(0.5, parseFloat(val) || srcDur);
+  clip.duration = newDur;
+  clip.loop = newDur > srcDur + 0.05;
+  updateTimeline();
+};
+
+window.loopClipToMatchAudio = function(index) {
+  const clip = timelineClips[index];
+  if (!clip) return;
+  const selectedAudio = mediaPool.find((m) => m.id === selectedAudioId);
+  if (!selectedAudio || !selectedAudio.duration) return;
+
+  const audioDur = parseFloat(selectedAudio.duration);
+  const otherClipsDur = timelineClips.reduce((sum, c, i) => i === index ? sum : sum + c.duration, 0);
+  const neededDur = Math.max(1, audioDur - otherClipsDur);
+
+  clip.duration = neededDur;
+  const srcDur = clip.sourceDuration || 10;
+  clip.loop = neededDur > srcDur + 0.05;
+  updateTimeline();
+};
+
 function updateTimeline() {
   visualTrack.innerHTML = "";
-  totalDuration = timelineClips.reduce((acc, c) => acc + (parseFloat(c.duration) || 5), 0);
+
+  const visualDuration = timelineClips.reduce((acc, c) => acc + (parseFloat(c.duration) || 5), 0);
+  const selectedAudio = mediaPool.find((m) => m.id === selectedAudioId);
+  const audioDuration = selectedAudio ? (parseFloat(selectedAudio.duration) || 0) : 0;
+
+  // The entire timeline bar is the totality of the longest clip in the timeline (audio or video)
+  totalDuration = Math.max(visualDuration, audioDuration, 0.1);
 
   if (timelineClips.length === 0) {
     visualTrack.innerHTML = '<div class="track-empty">Drag images or videos from the pool here</div>';
     renderFrameAtTime(0);
+    scrubber.max = Math.max(1, totalDuration);
+    updateTimeDisplay();
     return;
   }
 
@@ -256,16 +387,18 @@ function updateTimeline() {
     el.className = `timeline-clip ${clip.loop ? 'is-looped' : ''}`;
     el.draggable = true;
 
-    const clipWidth = Math.max(130, Math.min(360, Math.round(clip.duration * 16)));
+    // Proportional width based on total duration
+    const pct = totalDuration > 0 ? (clip.duration / totalDuration) : 1;
+    const clipWidth = Math.max(150, Math.min(650, Math.round(pct * 600)));
     el.style.width = `${clipWidth}px`;
 
     const srcDur = clip.sourceDuration || 10;
-    const isLooped = clip.duration > srcDur + 0.1 || clip.loop;
+    const isLooped = clip.duration > srcDur + 0.05 || clip.loop;
     const loopCount = isLooped && srcDur > 0 ? (clip.duration / srcDur).toFixed(1) : null;
 
     el.innerHTML = `
       <div class="timeline-clip-header">
-        <span>${index + 1}. ${clip.originalName}</span>
+        <span title="${clip.originalName}">${index + 1}. ${clip.originalName}</span>
         <button class="timeline-clip-btn-delete" onclick="removeClip(${index})" title="Remove clip">&times;</button>
       </div>
       <div class="timeline-clip-body">
@@ -273,9 +406,13 @@ function updateTimeline() {
           <span class="badge ${clip.type === 'image' ? 'badge-image' : 'badge-video'}">${clip.type}</span>
           ${isLooped ? `<span class="loop-repeat-tag" title="Video repeats ${loopCount}x">🔁 ${loopCount}x</span>` : ''}
         </div>
-        <span class="timeline-clip-duration">${clip.duration.toFixed(1)}s</span>
+        <div class="clip-inline-edit" onclick="event.stopPropagation()">
+          <input type="number" step="0.1" min="0.5" class="clip-duration-inline-input" value="${clip.duration.toFixed(1)}" title="Click to manually enter seconds to loop" onchange="manualSetClipDuration(${index}, this.value)">
+          <span style="font-size:0.68rem;color:var(--text-muted);">s</span>
+          <button class="btn-loop-settings" onclick="openLoopModal(${index})" title="Loop & Duration Settings">⚙️</button>
+        </div>
       </div>
-      <div class="timeline-clip-resize-handle" title="Drag to lengthen & loop video" data-index="${index}"></div>
+      <div class="timeline-clip-resize-handle" title="Drag right edge to lengthen & loop video" data-index="${index}"></div>
     `;
 
     // Handle drag-resize for lengthening & looping clip
@@ -288,19 +425,23 @@ function updateTimeline() {
 
         const startX = e.clientX;
         const startDuration = clip.duration;
-        const pxPerSec = 16;
+        const pxPerSec = Math.max(0.5, Math.min(16, 600 / Math.max(30, totalDuration)));
 
         function onMouseMove(moveEvent) {
           const deltaX = moveEvent.clientX - startX;
-          const newDuration = Math.max(1, Math.round((startDuration + deltaX / pxPerSec) * 10) / 10);
+          const newDuration = Math.max(0.5, Math.round((startDuration + deltaX / pxPerSec) * 10) / 10);
           clip.duration = newDuration;
-          if (newDuration > srcDur) {
-            clip.loop = true;
-          }
-          const updatedWidth = Math.max(130, Math.min(360, Math.round(newDuration * 16)));
-          el.style.width = `${updatedWidth}px`;
-          const durEl = el.querySelector(".timeline-clip-duration");
-          if (durEl) durEl.textContent = `${newDuration.toFixed(1)}s`;
+          clip.loop = newDuration > srcDur + 0.05;
+
+          // Dynamically recalculate total duration during drag so scrubber and timeline update live
+          const currentVis = timelineClips.reduce((acc, c) => acc + (parseFloat(c.duration) || 5), 0);
+          const currentAud = selectedAudio ? (parseFloat(selectedAudio.duration) || 0) : 0;
+          totalDuration = Math.max(currentVis, currentAud, 0.1);
+          scrubber.max = totalDuration;
+          updateTimeDisplay();
+
+          const durInput = el.querySelector(".clip-duration-inline-input");
+          if (durInput) durInput.value = newDuration.toFixed(1);
         }
 
         function onMouseUp() {
@@ -334,6 +475,23 @@ function updateTimeline() {
 
     visualTrack.appendChild(el);
   });
+
+  // If audio is longer than visual, show the gap filler with a one-click "Loop Clip to Fill" button
+  if (audioDuration > visualDuration) {
+    const gapSec = audioDuration - visualDuration;
+    const gapEl = document.createElement("div");
+    gapEl.className = "track-audio-gap";
+    gapEl.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:2px;">
+        <span style="font-weight:600;">🎵 Audio continues for +${gapSec.toFixed(1)}s (${formatTime(gapSec)})</span>
+        <span style="font-size:0.68rem;opacity:0.8;">Audio total: ${audioDuration.toFixed(1)}s • Video total: ${visualDuration.toFixed(1)}s</span>
+      </div>
+      <button class="btn-loop-match" onclick="loopClipToMatchAudio(${timelineClips.length - 1})" title="Expand last clip so video covers the full audio runtime">
+        ⟷ Loop Clip to Fill (${audioDuration.toFixed(1)}s)
+      </button>
+    `;
+    visualTrack.appendChild(gapEl);
+  }
 
   scrubber.max = Math.max(1, totalDuration);
   updateTimeDisplay();
@@ -376,16 +534,36 @@ function renderFrameAtTime(time) {
 
   // Find which clip is active at `time`
   let elapsed = 0;
-  let activeClip = timelineClips[0];
+  let activeClip = null;
   let clipLocalTime = 0;
 
   for (const clip of timelineClips) {
-    if (time >= elapsed && time <= elapsed + clip.duration) {
+    if (time >= elapsed && time < elapsed + clip.duration) {
       activeClip = clip;
       clipLocalTime = time - elapsed;
       break;
     }
     elapsed += clip.duration;
+  }
+
+  // Handle case where time is at the very end of visual track
+  if (!activeClip && time >= elapsed && timelineClips.length > 0 && time <= elapsed + 0.1) {
+    activeClip = timelineClips[timelineClips.length - 1];
+    clipLocalTime = activeClip.duration;
+  }
+
+  // If time exceeds visual clips because audio track is longer
+  if (!activeClip) {
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
+    ctx.fillStyle = "#10b981";
+    ctx.font = "bold 20px 'JetBrains Mono', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("🎵 Audio Track Playing", previewCanvas.width / 2, previewCanvas.height / 2 - 20);
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "15px 'Plus Jakarta Sans', sans-serif";
+    ctx.fillText(`Video track completed (${formatTime(elapsed)}). Audio continuing to ${formatTime(totalDuration)}`, previewCanvas.width / 2, previewCanvas.height / 2 + 15);
+    return;
   }
 
   if (activeClip.type === "image") {
@@ -398,14 +576,34 @@ function renderFrameAtTime(time) {
       ctx.drawImage(img, 0, 0, previewCanvas.width, previewCanvas.height);
     }
   } else {
-    // Video clip render
+    // Video clip render with loop cycle details
+    const srcDur = activeClip.sourceDuration || 10;
+    const isLooped = activeClip.duration > srcDur + 0.05 || activeClip.loop;
+    const loopCycle = Math.floor(clipLocalTime / srcDur) + 1;
+    const totalLoops = (activeClip.duration / srcDur).toFixed(1);
+    const videoInLoopPos = clipLocalTime % srcDur;
+
     ctx.fillStyle = "#1e293b";
     ctx.fillRect(0, 0, previewCanvas.width, previewCanvas.height);
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "20px 'JetBrains Mono', monospace";
+
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "bold 20px 'Plus Jakarta Sans', sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(`Video: ${activeClip.originalName}`, previewCanvas.width / 2, previewCanvas.height / 2 - 20);
-    ctx.fillText(`Position: ${clipLocalTime.toFixed(1)}s / ${activeClip.duration.toFixed(1)}s`, previewCanvas.width / 2, previewCanvas.height / 2 + 20);
+    ctx.fillText(`Video: ${activeClip.originalName}`, previewCanvas.width / 2, previewCanvas.height / 2 - 28);
+
+    if (isLooped) {
+      ctx.fillStyle = "#a5b4fc";
+      ctx.font = "15px 'JetBrains Mono', monospace";
+      ctx.fillText(`Loop #${loopCycle} of ${totalLoops}x • Video Time: ${videoInLoopPos.toFixed(1)}s / ${srcDur.toFixed(1)}s`, previewCanvas.width / 2, previewCanvas.height / 2 + 6);
+
+      ctx.fillStyle = "#64748b";
+      ctx.font = "13px 'JetBrains Mono', monospace";
+      ctx.fillText(`Timeline Runtime: ${clipLocalTime.toFixed(1)}s / ${activeClip.duration.toFixed(1)}s`, previewCanvas.width / 2, previewCanvas.height / 2 + 34);
+    } else {
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "16px 'JetBrains Mono', monospace";
+      ctx.fillText(`Position: ${clipLocalTime.toFixed(1)}s / ${activeClip.duration.toFixed(1)}s`, previewCanvas.width / 2, previewCanvas.height / 2 + 16);
+    }
   }
 }
 
@@ -463,7 +661,7 @@ audioVolume.addEventListener("input", (e) => {
   previewAudio.volume = parseFloat(e.target.value);
 });
 
-// Export processing
+// Export processing with Job Polling for 30m+ Long Video Support
 btnExport.addEventListener("click", async () => {
   if (timelineClips.length === 0) {
     alert("Please add at least one image or video clip to the timeline.");
@@ -473,8 +671,11 @@ btnExport.addEventListener("click", async () => {
   pause();
   exportModal.style.display = "flex";
   exportResult.style.display = "none";
-  progressBarFill.style.width = "15%";
-  exportStatus.textContent = "Encoding video clips and overlaying audio...";
+  progressBarFill.style.width = "5%";
+  progressBarFill.style.backgroundColor = "var(--primary)";
+  exportStatus.textContent = totalDuration >= 1800 
+    ? `Starting 30min+ export (${formatTime(totalDuration)})...`
+    : "Starting render job...";
 
   const audioTrackObj = mediaPool.find((m) => m.id === selectedAudioId);
 
@@ -484,20 +685,23 @@ btnExport.addEventListener("click", async () => {
       filename: c.filename,
       type: c.type,
       duration: c.duration,
+      sourceDuration: c.sourceDuration,
+      loop: Boolean(c.loop || c.duration > (c.sourceDuration || 10) + 0.05),
     })),
     audioTrack: audioTrackObj
       ? {
           filename: audioTrackObj.filename,
           volume: parseFloat(audioVolume.value),
           loop: true,
+          sourceDuration: audioTrackObj.duration,
         }
       : null,
-    resolution: { width: 1920, height: 1080 },
+    resolution: totalDuration >= 1800 ? { width: 1280, height: 720 } : { width: 1920, height: 1080 },
     fps: 30,
+    preset: totalDuration >= 600 ? "veryfast" : "fast",
   };
 
   try {
-    progressBarFill.style.width = "40%";
     const res = await fetch(`${API_BASE}/api/export`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -509,13 +713,49 @@ btnExport.addEventListener("click", async () => {
       throw new Error(errData.error || "Export failed");
     }
 
-    progressBarFill.style.width = "100%";
-    exportStatus.textContent = "Render complete!";
+    const startData = await res.json();
+    const jobId = startData.jobId;
 
-    const data = await res.json();
-    exportResult.style.display = "block";
-    downloadLink.href = `${API_BASE}${data.downloadUrl}`;
-    downloadLink.download = data.filename;
+    if (!jobId) {
+      progressBarFill.style.width = "100%";
+      exportStatus.textContent = "Render complete!";
+      exportResult.style.display = "block";
+      downloadLink.href = `${API_BASE}${startData.downloadUrl}`;
+      downloadLink.download = startData.filename;
+      return;
+    }
+
+    // Poll job status until complete (safe against HTTP timeout on 30m+ renders)
+    let pollInterval = setInterval(async () => {
+      try {
+        const sRes = await fetch(`${API_BASE}/api/export/status/${jobId}`);
+        if (!sRes.ok) return;
+        const job = await sRes.json();
+
+        const pct = Math.max(5, Math.min(100, Math.round(job.progress || 0)));
+        progressBarFill.style.width = `${pct}%`;
+
+        const curTime = formatTime(job.currentTime || 0);
+        const totTime = formatTime(job.totalDuration || totalDuration);
+        const speedText = job.speed ? ` • ${job.speed}` : "";
+        exportStatus.textContent = `Rendering: ${curTime} / ${totTime} (${pct}%${speedText})`;
+
+        if (job.status === "completed") {
+          clearInterval(pollInterval);
+          progressBarFill.style.width = "100%";
+          exportStatus.textContent = `Render complete! (${job.fileSizeMb || 0} MB)`;
+          exportResult.style.display = "block";
+          downloadLink.href = `${API_BASE}${job.downloadUrl}`;
+          downloadLink.download = job.filename;
+        } else if (job.status === "failed") {
+          clearInterval(pollInterval);
+          progressBarFill.style.backgroundColor = "var(--danger)";
+          exportStatus.textContent = `Render error: ${job.error || "Failed"}`;
+        }
+      } catch (err) {
+        console.warn("Poll status error:", err);
+      }
+    }, 1000);
   } catch (err) {
     exportStatus.textContent = `Error: ${err.message}`;
     progressBarFill.style.backgroundColor = "var(--danger)";
