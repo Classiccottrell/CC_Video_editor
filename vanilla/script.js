@@ -152,6 +152,8 @@ window.addToTimeline = function(mediaId) {
     originalName: item.originalName,
     type: item.type,
     duration: item.duration || 5,
+    sourceDuration: item.duration || 5,
+    loop: false,
     url: item.url,
   });
 
@@ -169,8 +171,34 @@ function updateAudioSelect() {
     audioSelect.appendChild(opt);
   });
 
+  const selectedTrack = mediaPool.find((m) => m.id === selectedAudioId);
+  const infoEl = document.getElementById("audio-duration-info");
+  const waveEl = document.getElementById("audio-waveform-bar");
+
+  if (selectedTrack) {
+    const durStr = selectedTrack.duration ? `${selectedTrack.duration.toFixed(1)}s` : "Loaded";
+    if (infoEl) infoEl.textContent = `Duration: ${durStr} • ${selectedTrack.originalName}`;
+    if (waveEl) {
+      waveEl.innerHTML = "";
+      for (let i = 0; i < 48; i++) {
+        const bar = document.createElement("div");
+        const heightPct = Math.floor(20 + Math.sin(i * 0.4) * 40 + Math.random() * 35);
+        bar.style.width = "4px";
+        bar.style.height = `${heightPct}%`;
+        bar.style.backgroundColor = i % 2 === 0 ? "#10b981" : "#34d399";
+        bar.style.borderRadius = "1px";
+        bar.style.flexShrink = "0";
+        waveEl.appendChild(bar);
+      }
+    }
+  } else {
+    if (infoEl) infoEl.textContent = "No audio selected";
+    if (waveEl) waveEl.innerHTML = '<span style="font-size:0.65rem;color:var(--text-muted);padding-left:4px;">Select an audio track above to preview waveform</span>';
+  }
+
   audioSelect.onchange = (e) => {
     selectedAudioId = e.target.value;
+    updateAudioSelect();
   };
 }
 
@@ -202,6 +230,8 @@ visualTrack.addEventListener("drop", (e) => {
         originalName: item.originalName,
         type: item.type,
         duration: item.duration || 5,
+        sourceDuration: item.duration || 5,
+        loop: false,
         url: item.url,
       });
       updateTimeline();
@@ -223,23 +253,67 @@ function updateTimeline() {
 
   timelineClips.forEach((clip, index) => {
     const el = document.createElement("div");
-    el.className = "timeline-clip";
+    el.className = `timeline-clip ${clip.loop ? 'is-looped' : ''}`;
     el.draggable = true;
+
+    const clipWidth = Math.max(130, Math.min(360, Math.round(clip.duration * 16)));
+    el.style.width = `${clipWidth}px`;
+
+    const srcDur = clip.sourceDuration || 10;
+    const isLooped = clip.duration > srcDur + 0.1 || clip.loop;
+    const loopCount = isLooped && srcDur > 0 ? (clip.duration / srcDur).toFixed(1) : null;
 
     el.innerHTML = `
       <div class="timeline-clip-header">
         <span>${index + 1}. ${clip.originalName}</span>
-        <button class="timeline-clip-btn-delete" onclick="removeClip(${index})">&times;</button>
+        <button class="timeline-clip-btn-delete" onclick="removeClip(${index})" title="Remove clip">&times;</button>
       </div>
       <div class="timeline-clip-body">
-        <span class="badge ${clip.type === 'image' ? 'badge-image' : 'badge-video'}">${clip.type}</span>
-        ${
-          clip.type === "image"
-            ? `<input type="number" min="1" max="60" value="${clip.duration}" style="width:44px;background:#12151e;border:1px solid #333d56;color:white;border-radius:3px;font-size:0.75rem;padding:2px;" onchange="updateClipDuration(${index}, this.value)">s`
-            : `<span class="timeline-clip-duration">${clip.duration.toFixed(1)}s</span>`
-        }
+        <div style="display:flex;align-items:center;gap:4px;">
+          <span class="badge ${clip.type === 'image' ? 'badge-image' : 'badge-video'}">${clip.type}</span>
+          ${isLooped ? `<span class="loop-repeat-tag" title="Video repeats ${loopCount}x">🔁 ${loopCount}x</span>` : ''}
+        </div>
+        <span class="timeline-clip-duration">${clip.duration.toFixed(1)}s</span>
       </div>
+      <div class="timeline-clip-resize-handle" title="Drag to lengthen & loop video" data-index="${index}"></div>
     `;
+
+    // Handle drag-resize for lengthening & looping clip
+    const handle = el.querySelector(".timeline-clip-resize-handle");
+    if (handle) {
+      handle.onmousedown = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        el.draggable = false;
+
+        const startX = e.clientX;
+        const startDuration = clip.duration;
+        const pxPerSec = 16;
+
+        function onMouseMove(moveEvent) {
+          const deltaX = moveEvent.clientX - startX;
+          const newDuration = Math.max(1, Math.round((startDuration + deltaX / pxPerSec) * 10) / 10);
+          clip.duration = newDuration;
+          if (newDuration > srcDur) {
+            clip.loop = true;
+          }
+          const updatedWidth = Math.max(130, Math.min(360, Math.round(newDuration * 16)));
+          el.style.width = `${updatedWidth}px`;
+          const durEl = el.querySelector(".timeline-clip-duration");
+          if (durEl) durEl.textContent = `${newDuration.toFixed(1)}s`;
+        }
+
+        function onMouseUp() {
+          window.removeEventListener("mousemove", onMouseMove);
+          window.removeEventListener("mouseup", onMouseUp);
+          el.draggable = true;
+          updateTimeline();
+        }
+
+        window.addEventListener("mousemove", onMouseMove);
+        window.addEventListener("mouseup", onMouseUp);
+      };
+    }
 
     // Drag reorder
     el.ondragstart = (e) => {

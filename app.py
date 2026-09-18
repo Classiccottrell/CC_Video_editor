@@ -37,6 +37,7 @@ BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 EXPORT_DIR = BASE_DIR / "exports"
 VANILLA_DIR = BASE_DIR / "vanilla"
+DIST_DIR = BASE_DIR / "dist"
 
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 EXPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -511,8 +512,17 @@ async def get_uploaded_media(filename: str):
     return FileResponse(str(file_path))
 
 
-# Serve static vanilla frontend if present
+# Serve static frontend
+# If the compiled React frontend (dist/) exists, serve it at /
+# Keep /vanilla accessible as well
 if VANILLA_DIR.exists():
+    app.mount("/vanilla", StaticFiles(directory=str(VANILLA_DIR), html=True), name="vanilla_static")
+
+if DIST_DIR.exists() and (DIST_DIR / "index.html").exists():
+    logger.info("Serving modern React frontend from dist/ at /")
+    app.mount("/", StaticFiles(directory=str(DIST_DIR), html=True), name="static")
+elif VANILLA_DIR.exists():
+    logger.info("Serving vanilla frontend from vanilla/ at /")
     app.mount("/", StaticFiles(directory=str(VANILLA_DIR), html=True), name="static")
 
 if __name__ == "__main__":

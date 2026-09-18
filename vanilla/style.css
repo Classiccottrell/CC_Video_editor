@@ -439,23 +439,87 @@ header {
   height: 60px;
 }
 
+.track-badge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.badge-v1 {
+  background: rgba(99, 102, 241, 0.2);
+  color: #818cf8;
+  border: 1px solid rgba(99, 102, 241, 0.4);
+}
+
+.badge-a1 {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
 .timeline-clip {
   display: flex;
   flex-direction: column;
-  width: 140px;
+  min-width: 130px;
   height: 64px;
   background: #1e2433;
   border: 1px solid #333d56;
   border-radius: 6px;
-  overflow: hidden;
+  overflow: visible;
   position: relative;
   flex-shrink: 0;
   cursor: grab;
   user-select: none;
+  transition: width 0.05s ease;
+}
+
+.timeline-clip.is-looped {
+  border-color: #6366f1;
+  background: linear-gradient(135deg, #1e2433 0%, #171c2b 100%);
 }
 
 .timeline-clip.dragging {
   opacity: 0.5;
+}
+
+.timeline-clip-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -5px;
+  width: 10px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.timeline-clip-resize-handle::after {
+  content: '';
+  width: 4px;
+  height: 28px;
+  background: #6366f1;
+  border-radius: 2px;
+  box-shadow: 0 0 6px rgba(99, 102, 241, 0.6);
+  transition: transform 0.15s, background 0.15s;
+}
+
+.timeline-clip-resize-handle:hover::after {
+  transform: scaleY(1.2);
+  background: #818cf8;
+}
+
+.loop-repeat-tag {
+  background: rgba(99, 102, 241, 0.3);
+  color: #a5b4fc;
+  font-size: 0.6rem;
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(99, 102, 241, 0.5);
+  font-family: 'JetBrains Mono', monospace;
 }
 
 .timeline-clip-header {

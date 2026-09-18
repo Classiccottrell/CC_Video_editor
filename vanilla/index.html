@@ -70,20 +70,28 @@
       </div>
 
       <div class="timeline-tracks">
-        <!-- Visual Track (Images & Videos) -->
+        <!-- Visual Track V1 (Images & Videos) -->
         <div class="track">
           <div class="track-label">
-            <span>Visual Track (Images & Videos)</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="track-badge badge-v1">V1</span>
+              <span>Visual Track (Images & Videos)</span>
+            </div>
+            <span style="font-size:0.7rem;color:var(--text-muted);">Tip: Drag right edge to loop video</span>
           </div>
           <div class="track-lane" id="visual-track">
             <div class="track-empty">Drag images or videos from the pool here</div>
           </div>
         </div>
 
-        <!-- Audio Track -->
+        <!-- Audio Track A1 -->
         <div class="track">
           <div class="track-label">
-            <span>Audio Track</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="track-badge badge-a1">A1</span>
+              <span>Audio Track</span>
+            </div>
+            <span id="audio-duration-info" style="font-size:0.7rem;color:var(--text-muted);">No audio selected</span>
           </div>
           <div class="audio-selector-row">
             <select class="audio-select" id="audio-select">
@@ -92,7 +100,14 @@
             <div class="audio-controls">
               <span>Volume:</span>
               <input type="range" id="audio-volume" min="0" max="1" step="0.05" value="0.8" style="width:100px;">
+              <label style="display:flex;align-items:center;gap:5px;font-size:0.75rem;cursor:pointer;margin-left:10px;">
+                <input type="checkbox" id="audio-loop" checked>
+                <span>Loop Audio</span>
+              </label>
             </div>
+          </div>
+          <div id="audio-waveform-bar" style="height:20px;background:#0d1117;border-radius:4px;border:1px solid var(--border-subtle);display:flex;align-items:center;padding:0 8px;gap:2px;overflow:hidden;">
+            <!-- Waveform bars rendered by script -->
           </div>
         </div>
       </div>
