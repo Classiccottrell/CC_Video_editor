@@ -3,9 +3,22 @@
 This application is a simple, fully functional video editing web application that allows you to combine images, video clips, and audio tracks into a single rendered `.mp4` video.
 
 It includes:
-1. **Frontend**: Clean, modern dark-mode interface with a **Media Pool**, a **Multi-track Timeline**, a **Real-Time Preview Player**, and an **Export Modal**.
-2. **Backend**: Python backend (`app.py`) built with **FastAPI** using **MoviePy** and **FFmpeg** to concatenate clips, convert images to video sequences, overlay background audio, and export high-definition MP4 videos.
-3. **Alternative Node/Vite Stack**: A full-stack React + Express engine ready for instant cloud dev or container deployment.
+1. **Frontend**: React + Vite app (`src/`) — ClassicCottrell light theme, with a **Media Pool**, a **Multi-track Timeline** (V1/T1/A1), a **Real-Time Preview Player**, trim/loop clip controls, text overlays, and an **Export Modal**. Legacy plain HTML/JS fallback lives in `vanilla/`.
+2. **Backend**: Python backend (`app.py`) built with **FastAPI** using **MoviePy** and **FFmpeg** to concatenate clips, convert images to video sequences, overlay background audio, and export high-definition MP4 videos. Serves the compiled React app from `dist/` when present, falling back to `vanilla/` otherwise.
+3. **Alternative Node/Vite Stack**: `server.ts` — a full-stack React + Express engine ready for instant cloud dev or container deployment.
+
+---
+
+## Building the frontend
+
+The React app must be built before the Python backend can serve it:
+
+```bash
+npm install
+npm run build
+```
+
+This runs `vite build` (outputs `dist/`) and bundles `server.ts` into `dist/server.cjs`. Re-run after pulling any change under `src/`, `index.html`, or `server.ts`.
 
 ---
 
@@ -78,7 +91,7 @@ uvicorn app:app --reload --port 8000
 The server will start at:
 👉 **`http://localhost:8000`**
 
-- It automatically mounts and serves the frontend in `vanilla/index.html`.
+- Serves the compiled React app from `dist/` if it exists (see **Building the frontend** above); otherwise falls back to `vanilla/index.html`.
 - API endpoints:
   - `POST /api/upload`: Handles file uploads
   - `POST /api/export`: Concatenates images and videos and overlays audio
