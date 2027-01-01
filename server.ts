@@ -3,11 +3,13 @@ import path from "path";
 import fs from "fs";
 import { spawn } from "child_process";
 import multer from "multer";
+import { accessControl } from "./server-access.js";
 import { createServer as createViteServer } from "vite";
 
 const app = express();
 const PORT = 3000;
 
+app.use(accessControl);
 const UPLOAD_DIR = path.join(process.cwd(), "uploads");
 const EXPORT_DIR = path.join(process.cwd(), "exports");
 const SAMPLE_DIR = path.join(process.cwd(), "public", "samples");
